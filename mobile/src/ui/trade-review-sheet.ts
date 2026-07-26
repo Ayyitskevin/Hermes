@@ -66,6 +66,7 @@ export type TradeReviewReportSource =
   | "direction-mix"
   | "symbol-breakdown"
   | "opening-weekday-mix"
+  | "weekly-review"
   | "review-session-coverage"
   | "mistake-patterns"
   | "emotion-patterns"
@@ -85,6 +86,10 @@ const TRADE_REVIEW_REPORT_SOURCE_METADATA = Object.freeze({
   "opening-weekday-mix": Object.freeze({
     label: "Opening weekday mix",
     targetId: "opening-weekday-mix-title",
+  }),
+  "weekly-review": Object.freeze({
+    label: "Weekly review",
+    targetId: "weekly-review-title",
   }),
   "review-session-coverage": Object.freeze({
     label: "Review session coverage",

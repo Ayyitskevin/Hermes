@@ -5,6 +5,7 @@ import type { LedgerExecution } from "../core/ledger";
 import { normalizeTrades } from "../core/normalize-trades";
 import { buildDirectionMixReport } from "../core/direction-mix-report";
 import { buildEmotionPatternsReport } from "../core/emotion-patterns-report";
+import { buildEvidenceLinkedWeeklyReviewReport } from "../core/evidence-linked-weekly-review-report";
 import { buildMistakePatternsReport } from "../core/mistake-patterns-report";
 import { buildOpeningWeekdayMixReport } from "../core/opening-weekday-mix-report";
 import { buildPlanAdherenceReport } from "../core/plan-adherence-report";
@@ -880,6 +881,9 @@ describe("journal workspace snapshot", () => {
     const { dailyJournal: _rescoredDailyJournal, ...rescoredWithoutDailyJournal } = rescored;
     expect(rescoredWithoutDailyJournal).toEqual(snapshotWithoutDailyJournal);
     expect(buildDirectionMixReport(rescored)).toEqual(buildDirectionMixReport(snapshot));
+    expect(buildEvidenceLinkedWeeklyReviewReport(rescored)).toEqual(
+      buildEvidenceLinkedWeeklyReviewReport(snapshot),
+    );
     expect(buildOpeningWeekdayMixReport(rescored)).toEqual(
       buildOpeningWeekdayMixReport(snapshot),
     );

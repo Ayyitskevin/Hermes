@@ -27,6 +27,7 @@ import { workspaceSnapshotFromLedger } from "../application/workspace-snapshot";
 import { buildAccountReviewCoverageReport } from "../core/account-review-coverage-report";
 import { buildDirectionMixReport } from "../core/direction-mix-report";
 import { buildEmotionPatternsReport } from "../core/emotion-patterns-report";
+import { buildEvidenceLinkedWeeklyReviewReport } from "../core/evidence-linked-weekly-review-report";
 import { buildMistakePatternsReport } from "../core/mistake-patterns-report";
 import { buildOpeningWeekdayMixReport } from "../core/opening-weekday-mix-report";
 import { buildPlanAdherenceReport } from "../core/plan-adherence-report";
@@ -316,6 +317,7 @@ describe("browser session user-data restore", () => {
       const beforeAccountReviewCoverage = buildAccountReviewCoverageReport(beforeSnapshot);
       const beforeDirection = buildDirectionMixReport(beforeSnapshot);
       const beforeEmotions = buildEmotionPatternsReport(beforeSnapshot);
+      const beforeWeeklyReview = buildEvidenceLinkedWeeklyReviewReport(beforeSnapshot);
       const beforeMistakes = buildMistakePatternsReport(beforeSnapshot);
       const beforeOpeningWeekdays = buildOpeningWeekdayMixReport(beforeSnapshot);
       const beforePlan = buildPlanAdherenceReport(beforeSnapshot);
@@ -329,6 +331,7 @@ describe("browser session user-data restore", () => {
       const afterAccountReviewCoverage = buildAccountReviewCoverageReport(afterSnapshot);
       const afterDirection = buildDirectionMixReport(afterSnapshot);
       const afterEmotions = buildEmotionPatternsReport(afterSnapshot);
+      const afterWeeklyReview = buildEvidenceLinkedWeeklyReviewReport(afterSnapshot);
       const afterMistakes = buildMistakePatternsReport(afterSnapshot);
       const afterOpeningWeekdays = buildOpeningWeekdayMixReport(afterSnapshot);
       const afterPlan = buildPlanAdherenceReport(afterSnapshot);
@@ -342,6 +345,7 @@ describe("browser session user-data restore", () => {
       expect(afterAccountReviewCoverage).toEqual(beforeAccountReviewCoverage);
       expect(afterDirection).toEqual(beforeDirection);
       expect(afterEmotions).toEqual(beforeEmotions);
+      expect(afterWeeklyReview).toEqual(beforeWeeklyReview);
       expect(afterPlan).toEqual(beforePlan);
       expect(afterReviewSessions).toEqual(beforeReviewSessions);
       expect(afterSetup).toEqual(beforeSetup);

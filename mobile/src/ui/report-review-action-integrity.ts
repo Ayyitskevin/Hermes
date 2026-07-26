@@ -9,6 +9,12 @@ import {
   buildEmotionPatternsReport,
 } from "../core/emotion-patterns-report";
 import {
+  EVIDENCE_LINKED_WEEKLY_REVIEW_REPORT_DEFINITION_SHA256,
+  EVIDENCE_LINKED_WEEKLY_REVIEW_REPORT_VERSION,
+  buildEvidenceLinkedWeeklyReviewReport,
+  evidenceLinkedWeeklyReviewEvidenceIdentity,
+} from "../core/evidence-linked-weekly-review-report";
+import {
   MISTAKE_PATTERNS_REPORT_DEFINITION_SHA256,
   MISTAKE_PATTERNS_REPORT_VERSION,
   buildMistakePatternsReport,
@@ -222,6 +228,26 @@ const REPORT_DOM_CONTRACTS = Object.freeze({
       subjectIdentity(row, "openingWeekdayMixTrade")
     ),
   }),
+  "weekly-review": Object.freeze({
+    sectionSelector: "[data-weekly-review]",
+    groupSelector: "[data-weekly-review-group-index]",
+    evidenceListSelector: "[data-weekly-review-evidence-list]",
+    evidenceSelector: "[data-weekly-review-evidence]",
+    evidenceMoreSelector: "[data-weekly-review-more]",
+    groupMoreSelector: null,
+    groupPageSize: null,
+    groupDomIdentity: (group: HTMLElement) => domIndexedIdentity(
+      group,
+      "data-weekly-review-group-index",
+      group.dataset.weeklyReviewGroup ?? null,
+    ),
+    evidenceListDomIdentity: (list: HTMLElement) => (
+      list.dataset.weeklyReviewEvidenceList ?? null
+    ),
+    evidenceDomIdentity: (row: HTMLElement) => (
+      row.dataset.weeklyReviewEvidence ?? null
+    ),
+  }),
   "review-session-coverage": Object.freeze({
     sectionSelector: "[data-review-session-coverage]",
     groupSelector: "[data-review-session-coverage-group-index]",
@@ -400,6 +426,28 @@ function expectedReportIdentity(
             evidence: group.evidence.map((evidence) => ({
               tradeSubjectId: evidence.tradeSubjectId,
               domIdentity: evidence.tradeSubjectId,
+            })),
+          })),
+        };
+      }
+      case "weekly-review": {
+        const report = buildEvidenceLinkedWeeklyReviewReport(snapshot);
+        if (!supportedReport(
+          report.metadata.version,
+          report.metadata.definitionSha256,
+          EVIDENCE_LINKED_WEEKLY_REVIEW_REPORT_VERSION,
+          EVIDENCE_LINKED_WEEKLY_REVIEW_REPORT_DEFINITION_SHA256,
+        )) return null;
+        return {
+          source,
+          dom,
+          groups: report.groups.map((group, groupIndex) => ({
+            domIdentity: indexedIdentity(groupIndex, group.classification),
+            evidenceListDomIdentity: String(groupIndex),
+            evidence: group.evidence.map((evidence) => ({
+              tradeSubjectId: evidence.tradeSubjectId,
+              domIdentity:
+                evidenceLinkedWeeklyReviewEvidenceIdentity(evidence),
             })),
           })),
         };

@@ -110,9 +110,9 @@ submission-ready product:
   can explicitly save a draft or completed reflection on trading and no-trade
   days, edit only through an optimistic successor version, and optionally add a
   headline, note, emotion, tags, and a clearly self-reported process score that
-  never enters performance, Review Session Coverage, Account Review Coverage,
-  Direction Mix, Opening Weekday Mix, Plan Check, Setup Breakdown, Mistake
-  Patterns, Emotion Patterns, or Tag Patterns analytics.
+  never enters performance, Weekly Review, Review Session Coverage, Account
+  Review Coverage, Direction Mix, Opening Weekday Mix, Plan Check, Setup
+  Breakdown, Mistake Patterns, Emotion Patterns, or Tag Patterns analytics.
 - Daily Journal Stale-Head Recovery v1 keeps the unsaved form intact after a
   deterministic optimistic conflict, blocks the obsolete save, loads and shows
   the newer local head, and requires separate consent to use it as the base
@@ -567,6 +567,24 @@ submission-ready product:
   assignments reconcile separately, rows open exact stable-ID trades 25 at a
   time, and the report contains no P&L, rate, ranking, trading target,
   prediction, or advice.
+- Evidence-Linked Weekly Review v1 is a separate derived Core reporting
+  increment outside the preserved Slice D counters. Definition
+  `evidence-linked-weekly-review-v1`, pinned by checksum
+  `aa22d3477dde427be1e7db2a61a540f671c13020bcab60863155cef442a220c9`,
+  places the newest five recorded trading sessions beside the immediately
+  prior five. These are ordinal trading-session blocks, not calendar weeks;
+  both remain visible with partial history, while a comparison state appears
+  only after ten retained sessions. Each block separately shows sessions with
+  any saved review coverage, sessions whose every exact contributor has
+  completed review coverage for that date, and missing/draft/completed current
+  daily-reflection heads. Every included date/trade assignment carries the
+  exact review state and reflection-head identity and opens only its current
+  stable-ID trade; stale or tampered evidence fails closed. Authored reflection
+  text and process score, P&L, outcomes, rates, scores, causal claims,
+  predictions, and recommendations are not consumed or calculated. No schema,
+  migration, store command, archive/digest/export shape, preference,
+  dependency, native source, or network path changed. Reports now exposes 13
+  semantic targets and eleven governed reports.
 - Account Review Coverage v1 is a checksum-pinned, count-only account workflow
   report over every retained stable account, including accounts with no current
   trades. Accounts use deterministic label-then-ID order, so duplicate labels
@@ -633,10 +651,10 @@ submission-ready product:
   report exposes no P&L, currency, win rate, R, expectancy, percentage, rate,
   ranking, comparison, outcome claim, target, reward, prediction, or advice.
 - Reports Navigator v1 puts the existing Performance Summary, Journal Curve,
-  Review Session Coverage, Account Review Coverage, Direction Mix, Symbol
-  Breakdown, Opening Weekday Mix, Plan Check, Mistake Patterns, Emotion
-  Patterns, Tag Patterns, and Setup Breakdown in one semantic, DOM-ordered
-  twelve-target report menu over ten governed reports.
+  Weekly Review, Review Session Coverage, Account Review Coverage, Direction
+  Mix, Symbol Breakdown, Opening Weekday Mix, Plan Check, Mistake Patterns,
+  Emotion Patterns, Tag Patterns, and Setup Breakdown in one semantic,
+  DOM-ordered thirteen-target report menu over eleven governed reports.
   Dashboard opens Review Session Coverage or Plan Check directly; every section
   returns to the menu; jumps preserve open evidence disclosures and move visible
   focus below live chrome.
@@ -646,14 +664,15 @@ submission-ready product:
   it performs no store write and changes no metric, curve input, report
   checksum, cohort, evidence order, archive, or digest.
 - Report Trade Continuation v1 adds an **Open trade** action to every Review
-  Session Coverage, Direction Mix, Symbol Breakdown, Opening Weekday Mix, Plan
-  Check, Mistake Patterns, Emotion Patterns, Tag Patterns, or Setup Breakdown
-  contributor. It resolves exactly one trade by stable subject ID and reuses the review/detail
+  Session Coverage, Weekly Review, Direction Mix, Symbol Breakdown, Opening
+  Weekday Mix, Plan Check, Mistake Patterns, Emotion Patterns, Tag Patterns, or
+  Setup Breakdown contributor. It resolves exactly one trade by stable subject
+  ID and reuses the review/detail
   sheet in place, so
   duplicate symbols are qualified by asset class, account, and session without
   routing through or clearing Trades. Delegated activation covers contributors
   and progressively appended report rows/groups. Symbol Breakdown retains its
-  specialized exact action contract; the other eight sources recheck the
+  specialized exact action contract; the other nine sources recheck the
   captured source/group/list/row/ordinal/action tuple against current governed
   output. Only a previously captured app-owned pagination control may register
   the exact next bounded page—up to 25 rows or five groups. Injected, moved,
@@ -665,7 +684,7 @@ submission-ready product:
   persisted; Trades state and the report, review-persistence, checksum, and
   archive contracts remain unchanged. Account Review Coverage has no **Open
   trade** action: its account-cohort route uses a separate exact Trade Browser
-  binder, so the shared non-Symbol per-trade validator remains eight sources.
+  binder, so the shared non-Symbol per-trade validator remains nine sources.
 - Dashboard Recent Trade Continuation v1 turns the unchanged four newest
   projected Recent trades rows into semantic **Open trade** actions. Each row
   exposes asset class, account, and full session context, while activation

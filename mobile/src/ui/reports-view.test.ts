@@ -225,6 +225,7 @@ describe("reports presentation", () => {
       "reports-navigation-title",
       "performance-summary-title",
       "cumulative-result-title",
+      "weekly-review-title",
       "review-session-coverage-title",
       "account-review-coverage-title",
       "direction-mix-title",
@@ -244,12 +245,15 @@ describe("reports presentation", () => {
       expect(html.match(new RegExp(`id="${targetId}"`, "g"))).toHaveLength(1);
       expect(html).toContain(`id="${targetId}" class="report-target" tabindex="-1"`);
     }
-    expect(html.match(/class="report-navigation-link"/g)).toHaveLength(12);
-    expect(html.match(/>Back to report menu<\/a>/g)).toHaveLength(12);
+    expect(html.match(/class="report-navigation-link"/g)).toHaveLength(13);
+    expect(html.match(/>Back to report menu<\/a>/g)).toHaveLength(13);
     expect(html.indexOf('href="#performance-summary-title"')).toBeLessThan(
       html.indexOf('href="#cumulative-result-title"'),
     );
     expect(html.indexOf('href="#cumulative-result-title"')).toBeLessThan(
+      html.indexOf('href="#weekly-review-title"'),
+    );
+    expect(html.indexOf('href="#weekly-review-title"')).toBeLessThan(
       html.indexOf('href="#review-session-coverage-title"'),
     );
     expect(html.indexOf('href="#review-session-coverage-title"')).toBeLessThan(
@@ -280,6 +284,9 @@ describe("reports presentation", () => {
       html.indexOf('href="#setup-performance-title"'),
     );
     expect(html.indexOf("data-report-overview")).toBeLessThan(
+      html.indexOf("data-weekly-review"),
+    );
+    expect(html.indexOf("data-weekly-review")).toBeLessThan(
       html.indexOf("data-review-session-coverage"),
     );
     expect(html.indexOf("data-review-session-coverage")).toBeLessThan(
@@ -365,9 +372,17 @@ describe("reports presentation", () => {
     )).toThrow("The report navigation target unknown-report is unsupported.");
   });
 
-  it("renders all ten versioned reports with the existing headline context", () => {
+  it("renders all eleven versioned reports with the existing headline context", () => {
     const html = reportsView(DEMO_WORKSPACE);
 
+    expect(html).toContain("data-weekly-review");
+    expect(html).toContain(
+      '<h2 id="weekly-review-title" class="report-target" tabindex="-1">Weekly review</h2>',
+    );
+    expect(html).toContain("evidence-linked-weekly-review-v1");
+    expect(html).toContain(
+      "aa22d3477dde427be1e7db2a61a540f671c13020bcab60863155cef442a220c9",
+    );
     expect(html).toContain("data-review-session-coverage");
     expect(html).toContain(
       '<h2 id="review-session-coverage-title" class="report-target" tabindex="-1">Review session coverage</h2>',
@@ -465,7 +480,8 @@ describe("reports presentation", () => {
     expect(html).toContain("16 saved tag assignments");
     expect(html).toContain("Showing 5 of 12 tag groups");
     expect(html).toContain("JOURNAL CURVE");
-    expect(html.match(/data-review-trade=/g)).toHaveLength(60);
+    expect(html.match(/data-review-trade=/g)).toHaveLength(68);
+    expect(html).toContain('data-trade-review-report-source="weekly-review"');
     expect(html).toContain(
       'data-trade-review-report-source="review-session-coverage"',
     );
@@ -676,6 +692,7 @@ describe("reports presentation", () => {
     const root = {
       querySelector(selector: string): unknown {
         if (selector === "[data-report-navigation]") return null;
+        if (selector === "[data-weekly-review]") return null;
         if (selector === "[data-review-session-coverage]") return null;
         if (selector === "[data-direction-mix]") return null;
         if (selector === "[data-symbol-breakdown]") return null;

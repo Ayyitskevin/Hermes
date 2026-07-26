@@ -16,6 +16,10 @@ import {
   emotionPatternsSection,
 } from "./emotion-patterns-view";
 import {
+  bindEvidenceLinkedWeeklyReviewView,
+  evidenceLinkedWeeklyReviewSection,
+} from "./evidence-linked-weekly-review-view";
+import {
   bindMistakePatternsView,
   mistakePatternsSection,
 } from "./mistake-patterns-view";
@@ -49,6 +53,7 @@ export const PLAN_CHECK_EVIDENCE_PAGE_SIZE = 25 as const;
 const REPORT_TARGET_IDS = Object.freeze([
   "reports-navigation-title",
   "performance-summary-title",
+  "weekly-review-title",
   "review-session-coverage-title",
   "account-review-coverage-title",
   "direction-mix-title",
@@ -69,6 +74,7 @@ function reportNavigation(): string {
     <ul class="report-navigation-list">
       <li><a class="report-navigation-link" href="#performance-summary-title" data-report-target="performance-summary-title">Performance summary</a></li>
       <li><a class="report-navigation-link" href="#cumulative-result-title" data-report-target="cumulative-result-title">Journal curve</a></li>
+      <li><a class="report-navigation-link" href="#weekly-review-title" data-report-target="weekly-review-title">Weekly review</a></li>
       <li><a class="report-navigation-link" href="#review-session-coverage-title" data-report-target="review-session-coverage-title">Review session coverage</a></li>
       <li><a class="report-navigation-link" href="#account-review-coverage-title" data-report-target="account-review-coverage-title">Account review coverage</a></li>
       <li><a class="report-navigation-link" href="#direction-mix-title" data-report-target="direction-mix-title">Direction mix</a></li>
@@ -396,6 +402,7 @@ export function reportsView(snapshot: JournalWorkspaceSnapshot): string {
       </div>
       <article class="card chart-card" aria-labelledby="cumulative-result-title"><div class="section-title"><div><p class="card-label">JOURNAL CURVE</p><h2 id="cumulative-result-title" class="report-target" tabindex="-1">Cumulative result</h2></div><div class="report-section-actions"><strong class="${resultClass(performance.netPnl)}">${escapeHtml(signedCurrency(performance.netPnl, snapshot.currencyCode))}</strong>${reportMenuLink()}</div></div>${equityChart(snapshot)}</article>
     </section>
+    ${evidenceLinkedWeeklyReviewSection(snapshot)}
     ${reviewSessionCoverageSection(snapshot)}
     ${accountReviewCoverageSection(snapshot)}
     ${directionMixSection(snapshot)}
@@ -414,6 +421,7 @@ export function bindReportsView(
   snapshot: JournalWorkspaceSnapshot,
 ): void {
   bindReportNavigation(root);
+  bindEvidenceLinkedWeeklyReviewView(root, snapshot);
   bindReviewSessionCoverageView(root, snapshot);
   bindDirectionMixView(root, snapshot);
   bindSymbolBreakdownView(root, snapshot);

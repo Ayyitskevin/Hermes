@@ -770,6 +770,32 @@ test("report review saves return to the source heading when evidence moves", asy
   await completeReview(page, "MSFT", "10");
   await page.getByRole("button", { name: "Reports", exact: true }).click();
 
+  const weeklyReviewGroup = page.locator(
+    '[data-weekly-review-group="newest_five"]',
+  );
+  await weeklyReviewGroup.locator("summary").click();
+  const weeklyReviewAction = weeklyReviewGroup.getByRole("button", {
+    name: /Open AAPL trade for the newest five recorded trading sessions on /u,
+  });
+  await weeklyReviewAction.click();
+  const weeklyReviewDialog = page.getByRole("dialog", {
+    name: /AAPL trade review/u,
+  });
+  await expect(
+    weeklyReviewDialog.locator("[data-trade-review-report-context]"),
+  ).toHaveText(
+    "Opened from Weekly review. This full-workspace report does not use or change your Trades filters.",
+  );
+  await weeklyReviewDialog.locator("#review-note")
+    .fill("Weekly review refresh.");
+  await weeklyReviewDialog.getByRole("button", {
+    name: "Save review changes",
+  }).click();
+
+  await expect(weeklyReviewDialog).toHaveCount(0);
+  await expect(page.locator("#weekly-review-title")).toBeFocused();
+  await expect(weeklyReviewGroup).not.toHaveAttribute("open", "");
+
   const reviewSessionStreak = page.locator(
     '[data-review-session-coverage-group="current_streak"]',
   );

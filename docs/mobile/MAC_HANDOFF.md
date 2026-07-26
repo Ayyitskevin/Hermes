@@ -6,11 +6,13 @@ Run this handoff on a Mac with Node 22.12+ and the current App Store-required
 Xcode installed.
 
 The current source contains 38 bounded Slice D increments: 32 derived-only and
-six write-capable exceptions. Reports exposes 12 semantic targets and
-ten governed reports. These source counts do not strengthen any native claim.
+six write-capable exceptions. Reports exposes 13 semantic targets and
+eleven governed reports. These source counts do not strengthen any native claim.
 Local Playbook Library V1 is a separate Core product increment outside that
 historical 38/32/6 tally; do not reclassify the counters. Its native acceptance
 is a new explicit row and remains NOT RUN until this procedure records it.
+Evidence-Linked Weekly Review v1 is another separate derived Core increment
+outside that tally; its native acceptance is also NOT RUN.
 
 
 ## Branch reconciliation record
@@ -425,7 +427,7 @@ and an App Store disclosure.
   the existing sheet/recovery surface; a refresh retry must not repeat a review
   or batch write. Inspect export and storage evidence to confirm no queue,
   grouping, or focus state exists beyond the established review successors.
-  Schema v4, five primary tabs, twelve report targets, ten governed reports, and
+  Schema v5, five primary tabs, thirteen report targets, eleven governed reports, and
   their digests/formulas must remain unchanged. Repeat with VoiceOver, hardware
   keyboard, background/foreground, force quit/relaunch, and 200% Dynamic Type at
   320 and 421 CSS pixels before marking Review Queue Focus native acceptance
@@ -704,6 +706,34 @@ and an App Store disclosure.
   keyboard, 44-point controls, 320 and 421 CSS pixels, 200% Dynamic Type, Reduce
   Motion, background/foreground, and force quit/relaunch. These native rows
   remain NOT RUN until observed on the Mac/iPhone candidate.
+- Confirm the checked-in Weekly Review definition/test contract pins Review
+  Session Coverage by version and checksum. In Reports, verify Evidence-Linked
+  Weekly Review shows `evidence-linked-weekly-review-v1`, checksum
+  `aa22d3477dde427be1e7db2a61a540f671c13020bcab60863155cef442a220c9`,
+  and that the fictional demo shows 6 retained sessions, 8 assignments, fixed
+  `newest_five` then
+  `prior_five` groups, 5 then 1 sessions, 6 then 2 assignments, saved and fully
+  completed review coverage of 5/5 then 1/1, and completed reflection counts of
+  2/5 then 0/1. It must show the exact insufficient-history statement instead
+  of a comparison or request to trade more.
+- With local 0–9, 10, and 11-plus-session fixtures, verify both groups always
+  exist, membership uses adjacent recorded trading sessions rather than
+  calendar weeks, ten sessions is the only ready threshold, and older sessions,
+  older assignments, and no-trade reflection heads are separately conserved as
+  exclusions. Confirm any-saved review coverage never substitutes for full
+  all-contributor completion, and exact-date reflection heads remain separately
+  missing, draft, or completed. P&L, currency, outcomes, authored reflection
+  fields, process score, browser scope, and runtime clock must not affect output.
+- Open duplicate-symbol and multi-session contributors from both blocks and
+  verify the exact compound date/subject/review/coverage/reflection-head identity
+  is rederived before stable-ID continuation. Stale, moved, cloned, duplicated,
+  retagged, ordinal-mismatched, or alternate-valid-ID evidence must fail visibly
+  without opening a sheet or writing. Reveal contributors 26 and 51 only through
+  the original bounded 25-row controls; close must return to the exact trigger
+  and save/reconciliation must focus the Weekly Review heading. Repeat with
+  VoiceOver, hardware keyboard, background/foreground, force quit/relaunch,
+  two scenes, 320/421-width 200% Dynamic Type, Reduce Motion, and an offline
+  network log. These native rows remain NOT RUN until observed on Mac/iPhone.
 - In Reports, verify Account Review Coverage shows
   `account-review-coverage-report-v1`, checksum
   `a4c1021010d1c854db7b10d05475ef4cbe696c4a09e20d8c9e8f83fc711d308a`,
@@ -791,12 +821,14 @@ and an App Store disclosure.
   check** from Dashboard and confirm focus lands on Plan Check rather than the
   generic Reports container. In the Report sections landmark, verify
   VoiceOver and hardware-keyboard order is Performance Summary, Journal Curve,
-  Review Session Coverage, Account Review Coverage, Direction Mix, Symbol
-  Breakdown, Opening Weekday Mix, Plan Check, Mistake Patterns, Emotion
-  Patterns, Tag Patterns, then Setup Breakdown. Open a Review Session Coverage,
-  Account Review Coverage, Direction, Symbol Breakdown, Opening Weekday, Plan,
-  Mistake, Emotion, Tag, and Setup disclosure, visit all twelve targets, and use
-  every **Back to report menu** link; focus must remain visible and all ten
+  Evidence-Linked Weekly Review, Review Session Coverage, Account Review
+  Coverage, Direction Mix, Symbol Breakdown, Opening Weekday Mix, Plan Check,
+  Mistake Patterns, Emotion
+  Patterns, Tag Patterns, then Setup Breakdown. Open an Evidence-Linked Weekly
+  Review, Review Session Coverage, Account Review Coverage, Direction, Symbol
+  Breakdown, Opening Weekday, Plan, Mistake, Emotion, Tag, and Setup disclosure,
+  visit all thirteen targets, and use every **Back to report menu** link; focus
+  must remain visible and all eleven
   governed disclosures must
   stay open. At
   320 CSS pixels and again in the 421–440 CSS-pixel device class with
@@ -806,9 +838,10 @@ and an App Store disclosure.
   and the tab bar, and there is no internal or document overflow. Repeat with
   Reduce Motion and inspect the network log. This native row remains NOT RUN
   until observed on the Mac/iPhone candidate.
-- With VoiceOver and a hardware keyboard, open **Open trade** from a Review
-  Session Coverage, Direction Mix, Symbol Breakdown, Opening Weekday Mix, Plan
-  Check, Mistake Patterns, Emotion Patterns, Tag Patterns, or Setup Breakdown contributor.
+- With VoiceOver and a hardware keyboard, open **Open trade** from an
+  Evidence-Linked Weekly Review, Review Session Coverage, Direction Mix, Symbol
+  Breakdown, Opening Weekday Mix, Plan Check, Mistake Patterns, Emotion Patterns,
+  Tag Patterns, or Setup Breakdown contributor.
   Confirm the action and sheet
   heading announce symbol, asset class, account, and session; duplicate symbols
   in different accounts/sessions open the stable-ID-matched trade, never the
@@ -816,11 +849,12 @@ and an App Store disclosure.
   visible focus to the exact trigger without changing the opened disclosures,
   loaded contributor/group pages, scroll, report evidence, or retained Trades
   account/date/day/search/facets.
-- Repeat after revealing Review Session Coverage, Direction, Symbol Breakdown,
-  Opening Weekday, and Plan contributors 26 and 51; Mistake, Emotion, Tag, and Setup contributors
+- Repeat after revealing Evidence-Linked Weekly Review, Review Session Coverage,
+  Direction, Symbol Breakdown, Opening Weekday, and Plan contributors 26 and 51;
+  Mistake, Emotion, Tag, and Setup contributors
   26 and 51; and a Mistake, Emotion, Tag, or Setup
   group appended after the initial five. Activate nested button content with
-  pointer, keyboard, and VoiceOver. For each of the eight non-Symbol sources,
+  pointer, keyboard, and VoiceOver. For each of the nine non-Symbol sources,
   substitute another valid current subject ID; then change its allowlisted
   source and its exact group/list/row/ordinal semantic marker. Move and replace
   the original row/action, strip its source and class, and duplicate its action.
@@ -838,8 +872,9 @@ and an App Store disclosure.
   returns focus. This
   native integrity row remains NOT RUN until observed on the Mac/iPhone
   candidate.
-- In a local journal, save a review from Review Session Coverage, Direction,
-  Symbol Breakdown, and Opening Weekday evidence, then save changes that move session coverage, a Plan
+- In a local journal, save a review from Evidence-Linked Weekly Review, Review
+  Session Coverage, Direction, Symbol Breakdown, and Opening Weekday evidence,
+  then save changes that move session coverage, a Plan
   classification, a Setup group, exact Mistake assignments, the exact Emotion
   assignment, and exact Tag assignments. Confirm
   Direction, Symbol Breakdown, and Opening Weekday membership stay fixed and every rebuilt report
@@ -905,12 +940,15 @@ and an App Store disclosure.
   five groups, each evidence action adds at most 25 contributors, live status
   stays exact, focus moves to the first newly revealed group, controls remain
   44 points, and 200% text reflows at 320 CSS pixels without clipping.
-- After native export → empty-container restore, verify all ten governed
+- After native export → empty-container restore, verify all eleven governed
   reports, their checksums, cohorts, exclusions, group/evidence order, exact
   values, and contributor identities equal the source. For Review Session
   Coverage, also prove exact equality of all session dates, classifications,
   session counts, assignment counts, and session–trade identities; no durable
   report output may be required for recomputation.
+  For Evidence-Linked Weekly Review, additionally prove exact equality of both
+  fixed groups, comparison status, exclusions, coverage/reflection counts, and
+  compound reflection-head identities.
 - Calculate valid long and short plans; verify wrong-side stops show inline errors.
 - Exercise settings/welcome focus containment and focus return.
 - Verify all tabs at 320–430 CSS-pixel widths, portrait and landscape.
@@ -948,6 +986,7 @@ PASS, FAIL, NOT RUN, or BLOCKED; a blank row is not a pass.
 | VoiceOver/Dynamic Type/keyboard/layout | status | settings + observed result |
 | Files export/restore/continued writes | status | archive digests + result |
 | Review Session Coverage/navigation/continuation/restore | status | checksum + native fixtures/screenshots/focus/equality |
+| Evidence-Linked Weekly Review/navigation/continuation/restore | status | checksum + 0–9/10/11-plus session fixtures + exact review/reflection identity + paging/focus/equality |
 | Account Review Coverage/navigation/continuation/restore | status | checksum + retained/zero-trade/duplicate-label fixtures + four-state conservation + exact cohort/focus/rollback/equality |
 | Symbol Breakdown/navigation/continuation/restore | status | checksum + full cohort + exact symbol/asset collision fixtures + paging/focus/equality |
 | Dashboard recent-trade continuation | status | order + stable-ID duplicate fixture + focus/layout/lifecycle evidence |
@@ -1241,6 +1280,14 @@ PASS, FAIL, NOT RUN, or BLOCKED; a blank row is not a pass.
   background/foreground, force-quit/relaunch, two-scene refresh, and Dynamic
   Type are NOT RUN. Keep native acceptance held until the procedure above
   records them without durable or network mutation.
+- Evidence-Linked Weekly Review v1 has Linux unit and Chromium evidence for its
+  checksum-pinned 5-plus-5 recorded-session projection, insufficient-history
+  state, reflection-head identity, fail-closed continuation, offline behavior,
+  storage neutrality, and 320/421-width 200% reflow. Native SQLCipher-derived
+  group/head equality, VoiceOver announcement/order, hardware-keyboard focus,
+  background/foreground, force-quit/relaunch, two-scene refresh, and Dynamic
+  Type are NOT RUN. Keep native acceptance held until the procedure above
+  records them without durable or network mutation.
 - The checked-in icon/splash files are generated placeholders.
 - `Hermes Journal` and `app.hermesjournal.mobile` are working identifiers, not
   evidence of App Store or trademark availability.
@@ -1250,7 +1297,8 @@ PASS, FAIL, NOT RUN, or BLOCKED; a blank row is not a pass.
   custom subdirectory. Actual device and iCloud backup inclusion—and whether the
   matching Keychain item restores—remain unresolved until measured and
   reflected in privacy/help copy.
-- Manual entry, versioned reviews, governed Review Session Coverage, Account
+- Manual entry, versioned reviews, governed Evidence-Linked Weekly Review,
+  Review Session Coverage, Account
   Review Coverage, Direction Mix, Symbol Breakdown, Opening Weekday Mix, Plan
   Check, Mistake Patterns, Emotion Patterns, Tag Patterns, and Setup Breakdown,
   export generation, and Slice C-B local restore
@@ -1262,8 +1310,9 @@ PASS, FAIL, NOT RUN, or BLOCKED; a blank row is not a pass.
   state. They still need native
   accessibility, refresh/lifecycle, multi-scene, stale-choice, Dynamic Type,
   and hardware-keyboard checks. Browser evidence does not prove those native
-  behaviors. Review Session Coverage, Account Review Coverage, Direction Mix,
-  Symbol Breakdown, Opening Weekday Mix, Mistake Patterns, Emotion Patterns,
+  behaviors. Evidence-Linked Weekly Review, Review Session Coverage, Account
+  Review Coverage, Direction Mix, Symbol Breakdown, Opening Weekday Mix,
+  Mistake Patterns, Emotion Patterns,
   Tag Patterns, and Report Trade Continuation are browser-verified only.
   Dashboard Recent Trade Continuation
   likewise has only browser-session evidence; native
