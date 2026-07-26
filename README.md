@@ -490,6 +490,20 @@ submission-ready product:
   cursor, archive/export shape, dependency, native source, file, network,
   security, advice, order, or brokerage-execution path is added; the six
   write-capable exceptions remain fixed.
+- Reflection-Aware Session Closeout v1 is a separate derived Core hardening
+  increment outside the preserved Slice D counters. After Review Queue clears,
+  the latest nonfuture session in the visible reflection rhythm must be completed
+  before the contextual continuation advances to Plan Check: missing and unique
+  draft states route explicitly into the existing exact-date Daily Journal
+  editor, while completed state retains **Open plan check**. Direct Reports
+  access remains available. The route rederives and validates its exact source,
+  date/draft identity, destination rhythm action, and locked editor; stale,
+  moved, cloned, duplicated, hidden, or changing evidence fails visibly before a
+  save. Completing a reflection returns focus to the newly eligible Journal Plan
+  Check action without auto-navigation. Existing Daily Journal recovery owns any
+  write, known recovery suppresses both contextual steps, and schema v5, archives,
+  reports, financial definitions, network/native boundaries, and the six
+  write-capable exceptions remain unchanged.
 - Account Review Coverage v1 is the thirty-eighth bounded Slice D increment and
   the thirty-second derived-only presentation/reporting/navigation increment.
   Definition `account-review-coverage-report-v1`, pinned by checksum

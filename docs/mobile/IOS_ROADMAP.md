@@ -592,6 +592,24 @@ observed plugin/device behavior:
   physical-device acceptance remain held for the Mac/iPhone gate. An unresolved
   local manual-recovery scan or confirmed import/manual-save recovery suppresses
   both origins until the snapshot reconciles.
+- Reflection-Aware Session Closeout v1 is a separate Core product-hardening
+  increment outside the historical Slice D counters. Once Review Queue is clear,
+  Dashboard and Journal derive the latest nonfuture session from the visible
+  seven-session reflection rhythm. Missing and unique-draft states expose an
+  exact **Write latest reflection** or **Continue latest reflection** route into
+  the existing date-locked Daily Journal editor; only a completed reflection
+  exposes the contextual **Open plan check** action. Direct Reports navigation
+  remains available. Activation rechecks the source, date, draft identity,
+  rhythm row/action, and locked editor; stale, moved, cloned, duplicated, hidden,
+  or changing evidence fails back to the exact source before a save. A completed
+  reflection returns to Journal and focuses the now-eligible Plan Check action
+  without auto-navigation; a draft returns to its exact row. Existing unresolved
+  or known-commit recovery suppresses both contextual steps. This composition
+  adds no schema, migration, store command, receipt, archive/export shape,
+  report, formula, preference, dependency, native source, file, network, advice,
+  order, or broker path and does not create a seventh write-capable exception.
+  Native VoiceOver, hardware-keyboard, Dynamic Type, safe-area, lifecycle,
+  SQLite/SQLCipher, and physical-device behavior remain NOT RUN.
 - Calendar-Day Reflection Continuation v1 renders the full-workspace Daily
   Journal state for the exact selected activity date inside its Trades card.
   Local non-future actions carry a canonical date that must agree with the
@@ -1003,6 +1021,13 @@ historical tally. Schema v5 adds exactly five durable tables for stable IDs,
 immutable lifecycle versions, ordered rules, deterministic heads, and exact
 review-definition snapshots; checksum
 `52ab663289a86a97bab754ccacf58b9f111fa87a55c166162d343fb0ae115e52`.
+Reflection-Aware Session Closeout v1 is also implemented as a separate derived
+Core hardening increment outside the preserved 38/32/6 tally. It requires the
+latest visible nonfuture session reflection to be completed before the contextual
+Review Clear action advances to Plan Check, while leaving direct Reports access,
+schema v5, archive payloads, report definitions, and persistence contracts
+unchanged.
+
 The native archive payload is v2 and the browser payload is v3. Legacy native
 v1/schema v4 and browser v2 restore only after original state/report/summary
 verification, then migrate with an empty library and null links. Current restore

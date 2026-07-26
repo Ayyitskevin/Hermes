@@ -561,8 +561,9 @@ test("Dashboard review saves return focus to the exact rebuilt review rhythm", a
     'button[data-trade-review-origin="dashboard-review-progress"]',
   )).toHaveCount(0);
   await expect(rhythm.getByRole("button", {
-    name: "Open Plan Check for 2 completed reviewed trades",
+    name: "Write latest session reflection for July 9, 2026 before Plan Check",
   })).toBeVisible();
+  await expect(rhythm.locator("[data-review-clear-plan-check]")).toHaveCount(0);
   const focusLayout = await heading.evaluate((element) => {
     const title = element.getBoundingClientRect();
     const topbar = document.querySelector<HTMLElement>(".topbar")?.getBoundingClientRect();

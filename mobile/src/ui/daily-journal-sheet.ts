@@ -350,6 +350,75 @@ export function validateDailyJournalPreview(entry: DailyJournalPreview): void {
   }
 }
 
+function isRenderedFocusControl(root: HTMLElement, element: HTMLElement): boolean {
+  if (
+    !element.isConnected
+    || !root.contains(element)
+    || element.closest('[hidden], [inert], [aria-hidden="true"]') !== null
+  ) return false;
+  const view = element.ownerDocument.defaultView;
+  let current: HTMLElement | null = element;
+  while (current !== null) {
+    const style = view?.getComputedStyle(current);
+    if (
+      style?.display === "none"
+      || style?.visibility === "hidden"
+      || style?.visibility === "collapse"
+      || Number.parseFloat(style?.opacity ?? "1") === 0
+      || style?.contentVisibility === "hidden"
+    ) return false;
+    current = current.parentElement;
+  }
+  return element.getClientRects().length > 0;
+}
+
+export function exactSessionCloseoutPlanCheckFocusTarget(
+  root: HTMLElement,
+  rhythmOriginDate: string,
+): HTMLButtonElement | null {
+  const exactDate = validateDailyJournalIsoDate(rhythmOriginDate);
+  const screens = Array.from(root.querySelectorAll<HTMLElement>("#screen"));
+  const queues = Array.from(root.querySelectorAll<HTMLElement>("[data-review-queue]"));
+  const origins = Array.from(root.querySelectorAll<HTMLElement>(
+    '[data-review-clear-plan-check-origin="journal"]',
+  ));
+  const actions = Array.from(root.querySelectorAll<HTMLButtonElement>(
+    'button[data-review-clear-plan-check="journal"]',
+  ));
+  const screen = screens[0];
+  const stack = screen?.firstElementChild;
+  const queue = queues[0];
+  const origin = origins[0];
+  const action = actions[0];
+  const actionShell = origin?.querySelector<HTMLElement>(":scope > .quick-actions") ?? null;
+  if (
+    screens.length !== 1
+    || queues.length !== 1
+    || origins.length !== 1
+    || actions.length !== 1
+    || screen === undefined
+    || !(stack instanceof HTMLElement)
+    || !stack.classList.contains("screen-stack")
+    || stack.getAttribute("aria-labelledby") !== "journal-title"
+    || queue === undefined
+    || queue.parentElement !== stack
+    || queue.dataset.reviewQueueWaiting !== "0"
+    || queue.nextElementSibling?.matches("[data-daily-reflection-rhythm]") !== true
+    || origin === undefined
+    || origin.parentElement !== queue
+    || origin.dataset.sessionCloseoutDate !== exactDate
+    || action === undefined
+    || action.disabled
+    || actionShell === null
+    || actionShell.children.length !== 1
+    || actionShell.firstElementChild !== action
+    || action.parentElement !== actionShell
+  ) return null;
+  stack.style.setProperty("animation", "none");
+  if (!isRenderedFocusControl(root, action)) return null;
+  return action;
+}
+
 function focusAfterDailyJournalRefresh(
   root: HTMLElement,
   calendarOriginDate: string | null,
@@ -382,6 +451,13 @@ function focusAfterDailyJournalRefresh(
         sections[0].querySelectorAll<HTMLElement>("[data-reflection-session]"),
       ).filter((candidate) => candidate.dataset.reflectionSession === exactDate);
       if (rows.length === 1 && rows[0] !== undefined) {
+        if (rows[0].dataset.reflectionSessionStatus === "completed") {
+          const closeoutAction = exactSessionCloseoutPlanCheckFocusTarget(root, exactDate);
+          if (closeoutAction !== null) {
+            focusTarget(closeoutAction);
+            if (root.ownerDocument.activeElement === closeoutAction) return;
+          }
+        }
         focusTarget(rows[0]);
         return;
       }

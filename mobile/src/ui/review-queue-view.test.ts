@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { JournalWorkspaceSnapshot, TradePreview } from "../core/types";
 import { DEMO_WORKSPACE } from "../data/demo";
 import {
-  buildReviewClearPlanCheckContinuation,
-} from "../application/review-clear-plan-check-continuation";
+  buildSessionCloseoutContinuation,
+} from "../application/session-closeout-continuation";
 import {
   focusReviewQueueAfterRefresh,
   reviewQueueSection,
@@ -120,17 +120,47 @@ describe("review queue view", () => {
       provenance: "local",
       provenanceLabel: "ON-DEVICE JOURNAL",
     };
-    const continuation = buildReviewClearPlanCheckContinuation(snapshot, "journal");
+    const continuation = buildSessionCloseoutContinuation(
+      snapshot,
+      "journal",
+      "2026-07-09",
+    );
     if (continuation === null) throw new Error("Expected a review-clear continuation.");
     const html = reviewQueueSection(snapshot, continuation);
 
     expect(html).toContain('data-review-queue-waiting="0"');
     expect(html).toContain('data-review-clear-plan-check-origin="journal"');
+    expect(html).toContain('data-session-closeout-date="2026-07-09"');
     expect(html).toContain('data-review-clear-plan-check="journal"');
     expect(html).toContain('data-review-clear-plan-check-error="journal"');
     expect(html).toContain("full-journal Plan Check");
     expect(html).toContain("observational and may still be a small cohort");
     expect(html).not.toContain('data-route="reports"');
+  });
+
+  it("continues a clear private queue into the exact latest session reflection first", () => {
+    const snapshot: JournalWorkspaceSnapshot = {
+      ...DEMO_WORKSPACE,
+      provenance: "local",
+      provenanceLabel: "ON-DEVICE JOURNAL",
+      dailyJournal: [],
+    };
+    const continuation = buildSessionCloseoutContinuation(
+      snapshot,
+      "journal",
+      "2026-07-09",
+    );
+    if (continuation?.kind !== "reflection") {
+      throw new Error("Expected a reflection-aware session closeout.");
+    }
+    const html = reviewQueueSection(snapshot, continuation);
+
+    expect(html).toContain('data-session-closeout-reflection-origin="journal"');
+    expect(html).toContain('data-session-closeout-reflection="journal"');
+    expect(html).toContain('data-session-closeout-date="2026-07-09"');
+    expect(html).toContain("before the contextual Plan Check handoff");
+    expect(html).toContain("subjective note remains excluded from performance analytics");
+    expect(html).not.toContain('data-review-clear-plan-check="journal"');
   });
 
   it("rejects a mismatched review-clear continuation instead of repairing it", () => {
@@ -139,7 +169,11 @@ describe("review queue view", () => {
       provenance: "local",
       provenanceLabel: "ON-DEVICE JOURNAL",
     };
-    const continuation = buildReviewClearPlanCheckContinuation(snapshot, "dashboard");
+    const continuation = buildSessionCloseoutContinuation(
+      snapshot,
+      "dashboard",
+      "2026-07-09",
+    );
     if (continuation === null) throw new Error("Expected a review-clear continuation.");
 
     expect(() => reviewQueueSection(snapshot, continuation)).toThrow(/inconsistent/u);

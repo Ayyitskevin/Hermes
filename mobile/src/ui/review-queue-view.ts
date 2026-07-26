@@ -3,14 +3,18 @@ import {
   firstReviewQueueTrade,
 } from "../application/review-queue";
 import type {
-  ReviewClearPlanCheckContinuation,
-} from "../application/review-clear-plan-check-continuation";
+  SessionCloseoutContinuation,
+} from "../application/session-closeout-continuation";
 import { escapeHtml } from "../core/html";
 import type { JournalWorkspaceSnapshot, TradePreview } from "../core/types";
 import {
   reviewClearPlanCheckAction,
   reviewClearPlanCheckFailure,
 } from "./review-clear-plan-check-continuation";
+import {
+  sessionCloseoutReflectionAction,
+  sessionCloseoutReflectionFailure,
+} from "./session-closeout-reflection-continuation";
 import { reviewTradeAction } from "./trade-review-sheet";
 
 const REVIEW_QUEUE_GROUP_LABEL = Object.freeze({
@@ -97,29 +101,31 @@ function batchTagForm(snapshot: JournalWorkspaceSnapshot): string {
 
 export function reviewQueueSection(
   snapshot: JournalWorkspaceSnapshot,
-  planCheckContinuation: ReviewClearPlanCheckContinuation | null = null,
+  closeoutContinuation: SessionCloseoutContinuation | null = null,
 ): string {
   const queue = buildReviewQueue(snapshot);
   if (
-    planCheckContinuation !== null
+    closeoutContinuation !== null
     && (
-      planCheckContinuation.origin !== "journal"
+      closeoutContinuation.origin !== "journal"
       || snapshot.provenance !== "local"
       || queue.waitingTradeCount !== 0
-      || planCheckContinuation.completedTradeCount
+      || closeoutContinuation.completedTradeCount
         !== snapshot.reviewProgress.completedTrades
     )
   ) {
-    throw new Error("The Journal review-clear Plan Check continuation is inconsistent.");
+    throw new Error("The Journal session closeout continuation is inconsistent.");
   }
   const groups = queue.groups.map((group) => queueGroup(group, snapshot)).join("");
   const quickReview = quickReviewCard(queue, snapshot);
   const batch = snapshot.provenance === "local" && queue.waitingTradeCount > 0
     ? batchTagForm(snapshot)
     : "";
-  const clearContent = planCheckContinuation === null
+  const clearContent = closeoutContinuation === null
     ? `<article class="empty-state"><h3 id="review-queue-clear-title" tabindex="-1" data-review-queue-clear-title>Review queue clear</h3><p>Every closed trade has a completed, versioned reflection.</p></article>`
-    : `<article class="empty-state" data-review-clear-plan-check-origin="journal"><h3 id="review-queue-clear-title" tabindex="-1" data-review-queue-clear-title>Review queue clear</h3><p>Every closed trade has a completed, versioned reflection. Continue into the existing full-journal Plan Check; its evidence is observational and may still be a small cohort.</p><div class="quick-actions">${reviewClearPlanCheckAction(planCheckContinuation)}</div>${reviewClearPlanCheckFailure(planCheckContinuation)}</article>`;
+    : closeoutContinuation.kind === "reflection"
+      ? `<article class="empty-state" data-session-closeout-reflection-origin="journal"><h3 id="review-queue-clear-title" tabindex="-1" data-review-queue-clear-title>Review queue clear</h3><p>Every closed trade has a completed, versioned trade reflection. Finish the latest trading-session reflection before the contextual Plan Check handoff. Your subjective note remains excluded from performance analytics.</p><div class="quick-actions">${sessionCloseoutReflectionAction(closeoutContinuation)}</div>${sessionCloseoutReflectionFailure(closeoutContinuation)}</article>`
+      : `<article class="empty-state" data-review-clear-plan-check-origin="journal" data-session-closeout-date="${escapeHtml(closeoutContinuation.latestSessionIsoDate)}"><h3 id="review-queue-clear-title" tabindex="-1" data-review-queue-clear-title>Review queue clear</h3><p>Trade reviews and the latest trading-session reflection are complete. Continue into the existing full-journal Plan Check; its evidence is observational and may still be a small cohort.</p><div class="quick-actions">${reviewClearPlanCheckAction(closeoutContinuation.planCheck)}</div>${reviewClearPlanCheckFailure(closeoutContinuation.planCheck)}</article>`;
   const content = queue.waitingTradeCount === 0
     ? clearContent
     : `<div class="review-queue-groups">${groups}</div>`;

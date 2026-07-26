@@ -1,10 +1,128 @@
 # Hermes Journal — active mobile handoff
 
 
-Status: Local Playbook Library V1 locally verified · final integration and
-publication evidence pending · updated 2026-07-25
+Status: Reflection-Aware Session Closeout v1 locally verified · downstream review
+pending · updated 2026-07-26
 
 ## Current handoff
+
+task: Close the highest-value gap in the private daily loop by requiring the
+latest visible trading-session reflection before the contextual Review Clear →
+Plan Check handoff, without adding storage or analytics state.
+
+stage: codex
+
+lane: fleet-handoff
+
+produced:
+
+- Work is isolated in `/home/kevin-lee/ai-workspace/codex/hermes-beta-readiness`
+  on `codex/hermes-beta-readiness`, based on `origin/main` at `f7e2929`. The
+  separate dirty `hermes` worktree was not edited.
+- Added `mobile/src/application/session-closeout-continuation.ts`. It delegates
+  review eligibility to the existing fail-closed Review Queue, inspects only the
+  latest nonfuture session inside the bounded visible seven-session rhythm, and
+  freezes one missing/draft reflection identity or the completed-session Plan
+  Check identity.
+- Added the Dashboard/Journal reflection closeout control and defensive binder in
+  `mobile/src/ui/session-closeout-reflection-continuation.ts`. It rederives the
+  captured queue/date/draft head, validates one canonical source, renders Journal,
+  validates one exact rhythm row/action, activates the existing Daily Journal
+  continuation, and proves the editor is locked to the captured date. It owns no
+  write command.
+- Contextual Review Clear now shows **Write latest reflection** or **Continue
+  latest reflection** until that session is complete; then it exposes the
+  existing **Open plan check**. Global Reports remains directly available. Known
+  manual/import recovery suppresses both contextual actions.
+- Completing the exact latest closeout target returns to Journal and focuses its
+  canonical Plan Check action without auto-navigation. Completing an older rhythm
+  row preserves exact-row focus. Displaced, hidden, duplicated, mismatched, or
+  unfocusable targets fall back instead of consuming focus.
+- Added application, rendering, stale/duplicate/displaced/ambiguous-destination,
+  older-row, recovery-suppression, accessibility, offline, and storage-neutrality
+  coverage. Updated README, Product Blueprint, iOS Roadmap, Local Ledger, and Mac
+  acceptance handoff.
+- No schema, migration, store command, receipt, archive/digest/export/restore
+  shape, report/checksum/formula, financial definition, preference, dependency,
+  native source, file/network/security path, advice, signal, order, or brokerage
+  execution changed. Daily reflection text remains excluded from performance and
+  Plan Check analytics; the preserved 38/32/6 tally is unchanged.
+
+verified:
+
+- `cd mobile && npm ci` — exit 0; 164 packages installed. The complete audit
+  reports three transitive development-tool advisories, recorded under `open`;
+  `npm audit --omit=dev` reports zero production vulnerabilities.
+- `cd mobile && npm run typecheck` — exit 0. `npm run test:boundary` — 2/2.
+  `npm run test:integrity` — 130/130. `npm test` — 963/963 across 84 files.
+- `cd mobile && npx vitest run src/application/session-closeout-continuation.test.ts
+  src/ui/session-closeout-reflection-continuation.test.ts
+  src/ui/review-queue-view.test.ts src/ui/daily-journal-sheet.test.ts
+  src/ui/review-clear-plan-check-continuation.test.ts` — 35/35 across five files.
+- `cd mobile && npm run test:e2e --
+  e2e/review-clear-plan-check-continuation.spec.ts` — 11/11 production-Chromium
+  journeys. Final `npm run test:e2e` — 145/145 across the full browser suite;
+  one immediately prior parallel run's non-repeating failure is recorded under
+  `open` rather than omitted.
+- `cd mobile && npm run ios:sync` — exit 0; 109 modules transformed, five
+  JavaScript chunks, and only `@capacitor-community/sqlite@8.1.0` registered.
+  CocoaPods and xcodebuild were explicitly skipped on Linux.
+- `cd mobile && npm run test:bundle` — 6/6. `npm run test:ios-sync` — 8/8.
+  `npm run verify:bundle` — largest `assets/app-DyKIeUIV.js` at
+  461,089/500,000 bytes. `npm run verify:ios-sync` — nine production files copied
+  byte-for-byte at SHA-256
+  `345ecc719d31542e7c61e6e9c367b5136007e94202006e49c9b9c548f3fe3082`;
+  generated identity, SQLite registration, native drift, and lock drift passed.
+- `git diff --check` — exit 0 after implementation and contract updates. The
+  independent read-only diff review found no release-blocking code or integrity
+  defect; its exact-latest-session focus finding was fixed and regression-tested.
+
+assumptions:
+
+- “Latest session” intentionally means the newest nonfuture session represented
+  in the existing visible seven-session rhythm. If all visible rows are future,
+  Hermes derives no contextual closeout action rather than reaching behind the
+  bounded view.
+- The direct Reports menu remains an independent escape hatch; this feature gates
+  only the contextual Review Clear action and does not turn reflection completion
+  into analytics truth.
+- Linux Vitest and production Chromium prove repository/browser behavior only.
+  Generated iOS bundle/config equality is pre-native evidence, not SQLite bridge,
+  SQLCipher, Keychain, Files, lifecycle, accessibility, or device acceptance.
+
+open:
+
+- HOLD native acceptance until the updated `docs/mobile/MAC_HANDOFF.md` procedure
+  records SQLite/SQLCipher persistence, response loss, background/foreground,
+  relaunch/two-scene behavior, VoiceOver, hardware keyboard, safe areas, Dynamic
+  Type, Simulator, and physical-iPhone results. All are NOT RUN in this lane.
+- A separate read-only recovery audit found beta blockers outside this bounded
+  slice: manual-save reconciliation can treat same-submission/different-revision
+  work as duplicate; rollback response loss lacks idempotent reconciliation;
+  unknown CSV outcomes lack an exact frozen retry; Session CSV can advance the
+  receipt ordinal before a late failure; startup recovery is newest-only with no
+  in-session retry; and a downloaded export is not reopened and verified. Do not
+  claim end-to-end recovery readiness until those contracts are fixed and tested.
+- Full `npm audit` reports three fix-available transitive development-tool
+  advisories: high `brace-expansion@5.0.7` through Capacitor CLI/rimraf/glob/
+  minimatch, high `postcss@8.5.16` through Vite, and moderate `tar@7.5.19`
+  through Capacitor CLI. Production audit is clean; no unrelated dependency/lock
+  churn was mixed into this feature.
+- The production app chunk has 38,911 bytes of remaining 500,000-byte headroom.
+  Future UI work should treat that budget as a visible constraint.
+- The first full 16-worker run after the final ancestor-visibility hardening saw
+  one Plan Check source fail closed (144/145). The exact failed journey passed on
+  immediate isolated replay, its full 11-test file passed, and a complete
+  145-test rerun passed. The cause did not reproduce; keep this parallel-load
+  navigation case visible in hosted CI rather than relabeling it deterministic.
+- Direct-main publication, hosted CI, guard-layer execution evidence, and Sonnet
+  Stage 2 sign-off remain downstream. This lane makes no cloud, native, or public
+  release claim.
+
+## Prior milestone — Local Playbook Library V1
+
+Status: Local Playbook Library V1 locally verified · final integration and
+publication evidence pending · updated 2026-07-25
 
 task: Ship a local, user-owned Playbook Library with stable identity, immutable
 definition history, explicit review application, and exact export/restore

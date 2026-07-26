@@ -1,6 +1,6 @@
 # Hermes Journal local ledger contract
 
-Status: implemented execution + versioned trade/day review + schema-v5 Local Playbook Library + receipt/rhythm projections + ten governed derived reports + trade-browser scope/facets + local restore + journal integrity suite (unsupported-instrument fail-closed, golden fixtures, projection invariants, active-head void/rollback report exclusion, open/partial realized consistency) · 2026-07-25
+Status: implemented execution + versioned trade/day review + schema-v5 Local Playbook Library + reflection-aware session closeout + receipt/rhythm projections + ten governed derived reports + trade-browser scope/facets + local restore + journal integrity suite (unsupported-instrument fail-closed, golden fixtures, projection invariants, active-head void/rollback report exclusion, open/partial realized consistency) · 2026-07-26
 
 The current workspace contains 38 bounded Slice D increments: 32 derived-only
 presentation/projection increments and six write-capable exceptions.
@@ -400,6 +400,48 @@ derive no continuation. No schema, migration, store command, review write,
 archive/digest/export shape, dependency, native source, file, network, advice,
 order, or brokerage-execution path changes; the six write-capable exceptions
 remain fixed.
+
+### Reflection-aware session closeout
+
+Reflection-Aware Session Closeout v1 is a separate derived Core
+product-hardening increment outside the preserved Slice D counters. It owns no
+ledger fact, completion flag, command, receipt, or route record. The current
+snapshot alone decides the next contextual closeout step:
+
+```text
+coherent private current snapshot
+  → canonical Review Queue has zero waiting and at least one completed review
+  → latest nonfuture session in the visible seven-session reflection rhythm
+     → missing: freeze date + missing state
+     → unique draft: freeze date + entry ID + version + revision
+     → completed: reuse exact Review-Clear Plan Check continuation
+  → missing/draft: validate exact source, render Journal, validate exact rhythm
+    row/action, open existing date-locked Daily Journal editor
+  → completed: validate and open existing full-workspace Plan Check
+  → any mismatch: source redraw + one focused generic failure
+```
+
+The missing/draft binder validates the original Dashboard or Journal source at
+capture and activation, rederives the current queue and latest-session identity,
+then requires one canonical Journal rhythm row/action with the same frozen state.
+It activates that existing action and proves the resulting modal is locked to the
+captured date. A stale head, changed maximum date, replaced/moved/duplicated
+source, displaced rhythm action, hidden/disabled destination, duplicated modal,
+or focus-time mutation fails closed without inventing a fallback. Draft save
+focus returns to the exact rhythm row. Completed save focus moves to the one
+newly eligible Journal Plan Check action, but never auto-navigates. Global Reports
+and its Plan Check shortcut remain independently available.
+
+The continuation itself performs no persistence. Reflection saves keep the
+existing Daily Journal preparation, immutable version/head, submission receipt,
+stale-head, exact-replay, and known-commit refresh behavior. An unresolved
+manual-recovery scan or confirmed import/manual-save recovery suppresses both
+contextual steps. No schema, migration, store command, receipt, archive/digest/
+export/restore shape, report definition, formula, preference, dependency, native
+source, file/network/security path, advice, signal, order, or broker path changes.
+The six write-capable exceptions remain fixed, and subjective day-reflection
+fields remain excluded from Plan Check and performance analytics. User-authored
+reflection templates remain separate open work.
 
 ### Calendar-day reflection continuation
 
@@ -1533,6 +1575,22 @@ The production Chromium playbook journey passes 1/1 at 320×568 with create,
 edit, archive, restore, explicit Apply, historical review snapshot after rename,
 demo privacy isolation, and zero external requests. TypeScript passes on the
 hardened schema-v5 head.
+
+Reflection-Aware Session Closeout Linux evidence covers missing and exact-draft
+identity, latest-nonfuture selection within the visible seven-session rhythm,
+explicit Dashboard/Journal routing, the locked exact-date editor, draft and
+completed return focus, older-row focus preservation, direct Reports separation,
+known-recovery suppression, and stale, duplicate, displaced, ambiguous-
+destination, hidden, and focus-time-changing failures. The focused gate passes
+35/35 Vitest assertions and 11/11 production-Chromium journeys; the full gate
+passes 963/963 Vitest assertions across 84 files and 145/145 production-Chromium
+journeys. Integrity remains 130/130. The production bundle contains five
+JavaScript chunks; the largest is `assets/app-DyKIeUIV.js` at
+461,089/500,000 bytes. Generated iOS assets match the production bundle at
+SHA-256 `345ecc719d31542e7c61e6e9c367b5136007e94202006e49c9b9c548f3fe3082`.
+These are Linux/browser/pre-native results only: CocoaPods, Xcode, Simulator,
+SQLCipher, Keychain, lifecycle, VoiceOver, Dynamic Type, and physical-device
+behavior remain NOT RUN.
 
 Exact final integration counts and publication evidence remain in the active
 handoff rather than this contract. Daily Journal coverage adds normalized
