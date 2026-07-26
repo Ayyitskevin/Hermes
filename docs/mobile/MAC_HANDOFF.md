@@ -170,18 +170,27 @@ and an App Store disclosure.
   recommitted, and successful retry restores ordinary current-journal views.
 - Complete the last waiting local trade review from both Dashboard and Quick
   Review. Confirm each save redraws and focuses **Review queue clear** without
-  navigation, then activate the later explicit **Open plan check** control with
-  touch, VoiceOver, Return, and Space from Dashboard and Journal. Require one
+  navigation. With the latest visible trading-session reflection missing, require
+  **Write latest reflection** from Dashboard and Journal; with a unique draft,
+  require **Continue latest reflection** for the exact retained entry/version/
+  revision. Activate each with touch, VoiceOver, Return, and Space and require the
+  existing Journal rhythm editor locked to that exact date. A draft save must
+  return to its exact row. A completed save must return to Journal and focus the
+  newly eligible **Open plan check** control without automatic navigation. Then
+  activate Plan Check from both origins and require one
   unique full-journal Plan Check, honest small-cohort/observational copy, and
   unobscured focus on `plan-check-title`. Demo, empty, waiting, and a coherent
   local workspace with no completed closed review must retain their prior
   behavior. Repeat at 320 and 421 points with 200% Dynamic Type, safe areas,
   onscreen/hardware keyboard, background/foreground, force quit/relaunch, and
   two scenes; reconcile zero SQLite, protected-preference, file, and network
-  mutation from navigation. Move, replace, clone, duplicate, disable, or alter
-  the captured origin/count, then remove, hide, duplicate, move, or change the
-  destination during focus. Every attempt must return to the exact source with
-  one focused error and no fallback report, review replay, or write.
+  mutation from navigation alone. Move, replace, clone, duplicate, disable, or
+  alter the captured origin/count/date/draft identity, then remove, hide,
+  duplicate, move, or change the reflection rhythm action, locked editor, or
+  Plan Check destination during focus. Every attempt must return to the exact
+  source with one focused error and no fallback report, review replay, or write.
+  Confirm the direct Reports shortcut remains available even while the contextual
+  closeout step points to a reflection.
   Repeat through cold/replayed onboarding with a delayed manual-recovery scan:
   neither origin may appear before the scan resolves, and a no-result scan must
   release the currently visible eligible Dashboard or Journal only afterward.
@@ -1059,6 +1068,16 @@ PASS, FAIL, NOT RUN, or BLOCKED; a blank row is not a pass.
   separate explicit activation, fixed full-journal Plan Check focus and copy,
   fail-closed changed origin/destination behavior, and zero durable or network
   mutation.
+- Reflection-Aware Session Closeout v1 has only Linux/Chromium derivation,
+  exact missing/draft identity, source/destination/modal integrity, focus,
+  offline, storage/network-neutrality, known-recovery suppression, stale/
+  duplicate/displaced-action failure, and 320/421px at 200% text evidence. It
+  composes the browser Daily Reflection Rhythm and Review-Clear Plan Check paths;
+  it does not prove native SQLite/SQLCipher persistence, VoiceOver announcement/
+  order, hardware-keyboard focus, safe-area/chrome visibility, Dynamic Type,
+  background/foreground, force-quit/relaunch, two-scene refresh, or physical-
+  device behavior. All native acceptance is NOT RUN and must follow the device
+  procedure above without inheriting browser results.
 - Dashboard Review Return Focus v1 has only Linux/Chromium origin, focus,
   fallback, and narrow-layout evidence. Native VoiceOver announcement/order,
   hardware-keyboard visible focus, safe-area/chrome positioning,

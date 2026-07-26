@@ -74,7 +74,7 @@ async function expectUnobscuredAtCurrentSize(
     };
     const bounds = element.getBoundingClientRect();
     const origin = element.closest<HTMLElement>(
-      "[data-dashboard-review-progress], [data-review-clear-plan-check-origin]",
+      "[data-dashboard-review-progress], [data-review-clear-plan-check-origin], [data-session-closeout-reflection-origin]",
     );
     return {
       top: bounds.top,
@@ -173,6 +173,85 @@ async function importOneClosedTrade(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "More", exact: true })).toBeVisible();
 }
 
+async function importTwoSessionClosedTrades(page: Page): Promise<void> {
+  await openEmptyJournal(page);
+  const csv = [
+    "execution_id,symbol,side,quantity,price,fee,currency,executed_at",
+    "aapl-in,AAPL,BTO,1,100,0,USD,2026-07-08T14:30:00Z",
+    "aapl-out,AAPL,STC,1,110,0,USD,2026-07-08T15:00:00Z",
+    "msft-in,MSFT,BTO,1,400,0,USD,2026-07-09T14:30:00Z",
+    "msft-out,MSFT,STC,1,410,0,USD,2026-07-09T15:00:00Z",
+    "",
+  ].join("\r\n");
+  await page.locator("#import-file").setInputFiles({
+    name: "two-session-closeout.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await page.locator("#import-account").fill("Primary brokerage");
+  await page.getByRole("button", { name: "Preview CSV" }).click();
+  await page.getByRole("button", { name: "Import 4 executions" }).click();
+  await expect(page.getByRole("heading", { name: "More", exact: true })).toBeVisible();
+}
+
+async function injectNextReflectionDestinationDuplicate(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+    const getter = descriptor?.get;
+    const setter = descriptor?.set;
+    if (descriptor === undefined || getter === undefined || setter === undefined) {
+      throw new Error("Element.innerHTML is not instrumentable.");
+    }
+    Object.defineProperty(Element.prototype, "innerHTML", {
+      configurable: descriptor.configurable,
+      enumerable: descriptor.enumerable,
+      get: getter,
+      set(this: Element, value: string) {
+        setter.call(this, value);
+        if (
+          this.id === "screen"
+          && this.querySelector('[data-session-closeout-reflection-origin="journal"]') !== null
+        ) {
+          Object.defineProperty(Element.prototype, "innerHTML", descriptor);
+          const action = this.querySelector<HTMLButtonElement>(
+            'button[data-daily-entry-rhythm-date="2026-07-09"]',
+          );
+          if (action === null) throw new Error("The reflection destination action is unavailable.");
+          action.insertAdjacentElement("afterend", action.cloneNode(true) as Element);
+        }
+      },
+    });
+  });
+}
+
+async function injectNextPlanCheckAncestorHidden(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+    const getter = descriptor?.get;
+    const setter = descriptor?.set;
+    if (descriptor === undefined || getter === undefined || setter === undefined) {
+      throw new Error("Element.innerHTML is not instrumentable.");
+    }
+    Object.defineProperty(Element.prototype, "innerHTML", {
+      configurable: descriptor.configurable,
+      enumerable: descriptor.enumerable,
+      get: getter,
+      set(this: Element, value: string) {
+        setter.call(this, value);
+        if (this.id === "screen") {
+          const origin = this.querySelector<HTMLElement>(
+            '[data-review-clear-plan-check-origin="journal"]',
+          );
+          if (origin !== null) {
+            Object.defineProperty(Element.prototype, "innerHTML", descriptor);
+            origin.setAttribute("aria-hidden", "true");
+          }
+        }
+      },
+    });
+  });
+}
+
 async function importOneOpenTrade(page: Page): Promise<void> {
   await openEmptyJournal(page);
   const csv = [
@@ -191,8 +270,30 @@ async function importOneOpenTrade(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "More", exact: true })).toBeVisible();
 }
 
-async function clearDashboardReviewQueue(page: Page): Promise<void> {
+async function clearDashboardReviewQueue(
+  page: Page,
+  options: Readonly<{
+    completeReflection?: boolean;
+    applySavedPlaybook?: boolean;
+  }> = {},
+): Promise<void> {
   await importOneClosedTrade(page);
+  let playbookDefinitionId: string | null = null;
+  if (options.applySavedPlaybook === true) {
+    await page.getByRole("button", { name: "Journal", exact: true }).click();
+    await page.getByRole("button", { name: "New playbook" }).click();
+    const editor = page.getByRole("dialog", { name: "New playbook" });
+    await editor.locator("#playbook-definition-name").fill("Session Closeout Plan");
+    await editor.locator("#playbook-definition-rules").fill("Wait for confirmation");
+    await editor.getByRole("button", { name: "Create playbook" }).click();
+    const card = page.locator("[data-playbook-definition]").filter({
+      has: page.getByRole("heading", { name: "Session Closeout Plan", exact: true }),
+    });
+    playbookDefinitionId = await card.getAttribute("data-playbook-definition");
+    if (playbookDefinitionId === null) {
+      throw new Error("The session closeout playbook has no stable definition ID.");
+    }
+  }
   await page.getByRole("button", { name: "Dashboard", exact: true }).click();
   const action = page.locator(
     '[data-dashboard-review-progress] button[data-trade-review-origin="dashboard-review-progress"]',
@@ -200,11 +301,215 @@ async function clearDashboardReviewQueue(page: Page): Promise<void> {
   await expect(action).toHaveAccessibleName(/Review next trade for AAPL Stock/u);
   await action.click();
   const dialog = page.getByRole("dialog", { name: "AAPL trade review" });
+  if (playbookDefinitionId !== null) {
+    await dialog.locator("#review-playbook-library").selectOption(playbookDefinitionId);
+    await dialog.getByRole("button", { name: "Apply selected revision" }).click();
+    await expect(dialog.locator("#review-playbook-application-status")).toContainText(
+      "Session Closeout Plan version 1 applied",
+    );
+    await dialog.locator('select[name="review-rule-outcome"]').selectOption("followed");
+  }
   await dialog.locator("#review-note").fill("Close the review loop before reading the evidence.");
   await dialog.getByRole("button", { name: "Mark reviewed" }).click();
   await expect(page.locator("#dashboard-review-progress-title")).toBeFocused();
   await expect(page.locator("#dashboard-review-progress-title")).toHaveText("Review queue clear");
+  if (options.completeReflection === false) return;
+
+  const reflectionAction = page.locator(
+    'button[data-session-closeout-reflection="dashboard"]',
+  );
+  await reflectionAction.click();
+  const reflection = page.getByRole("dialog", { name: "New daily reflection" });
+  await expect(reflection.locator("#daily-entry-date")).toHaveValue("2026-07-09");
+  await reflection.locator("#daily-entry-note").fill(
+    "The recorded review stayed specific; carry that process forward.",
+  );
+  await reflection.getByRole("button", { name: "Complete reflection" }).click();
+  await expect(page.locator('button[data-review-clear-plan-check="journal"]')).toBeFocused();
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await expect(page.locator('button[data-review-clear-plan-check="dashboard"]')).toHaveCount(1);
 }
+
+test("reviewed saved-playbook work closes the latest session reflection before Plan Check", async ({
+  page,
+  context,
+}) => {
+  const externalRequests = logExternalRequests(page);
+  await clearDashboardReviewQueue(page, {
+    completeReflection: false,
+    applySavedPlaybook: true,
+  });
+  const storageAfterReview = await storageSnapshot(page);
+  await expect(page.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+  await expect(page.locator("[data-session-closeout-guidance]")).toContainText(
+    "missing latest trading-session reflection",
+  );
+
+  await context.setOffline(true);
+  await page.setViewportSize({ width: 421, height: 568 });
+  await page.evaluate(() => {
+    document.documentElement.dataset.testTextScale = "200";
+  });
+  let action = page.locator('button[data-session-closeout-reflection="dashboard"]');
+  await expect(action).toHaveAccessibleName(
+    "Write latest session reflection for July 9, 2026 before Plan Check",
+  );
+  await action.focus();
+  await expectUnobscuredAtCurrentSize(
+    page,
+    'button[data-session-closeout-reflection="dashboard"]',
+    true,
+  );
+  await page.keyboard.press("Enter");
+
+  let reflection = page.getByRole("dialog", { name: "New daily reflection" });
+  await expect(reflection.locator("#daily-entry-date")).toHaveValue("2026-07-09");
+  await expect(reflection.locator("#daily-entry-date")).toHaveAttribute("readonly", "");
+  await expect(reflection.locator("#daily-entry-date-hint")).toContainText(
+    "selected trading session is this entry’s durable identity",
+  );
+  await reflection.getByRole("button", { name: "Cancel" }).click();
+  expect(await storageSnapshot(page)).toEqual(storageAfterReview);
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  action = page.locator('button[data-session-closeout-reflection="journal"]');
+  await expect(action).toHaveAccessibleName(
+    "Write latest session reflection for July 9, 2026 before Plan Check",
+  );
+  await action.focus();
+  await expect(action).toBeFocused();
+  await expectUnobscuredAtCurrentSize(
+    page,
+    'button[data-session-closeout-reflection="journal"]',
+    true,
+  );
+  await action.click();
+  reflection = page.getByRole("dialog", { name: "New daily reflection" });
+  await reflection.locator("#daily-entry-note").fill(
+    "Applied the saved revision, reviewed the evidence, and preserved the setup boundary.",
+  );
+  await reflection.getByRole("button", { name: "Save draft" }).click();
+
+  await expect(page.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+  action = page.locator('button[data-session-closeout-reflection="journal"]');
+  await expect(action).toHaveAccessibleName(
+    "Continue latest session reflection draft for July 9, 2026 before Plan Check",
+  );
+  await expect(action).toHaveAttribute("data-session-closeout-status", "draft");
+  await expect(action).toHaveAttribute("data-session-closeout-entry-id", /.+/u);
+  await expect(action).toHaveAttribute("data-session-closeout-version", "1");
+  await expect(action).toHaveAttribute("data-session-closeout-revision", /^[a-f0-9]{64}$/u);
+  await action.click();
+  reflection = page.getByRole("dialog", { name: "Edit daily reflection" });
+  await expect(reflection.locator("#daily-entry-note")).toHaveValue(
+    "Applied the saved revision, reviewed the evidence, and preserved the setup boundary.",
+  );
+  await reflection.getByRole("button", { name: "Complete reflection" }).click();
+
+  const planCheckAction = page.locator('button[data-review-clear-plan-check="journal"]');
+  await expect(action).toHaveCount(0);
+  await expect(planCheckAction).toBeFocused();
+  await expect(planCheckAction).toHaveAccessibleName(
+    "Open Plan Check for 1 completed reviewed trade",
+  );
+  await planCheckAction.click();
+  await expect(page.locator("#plan-check-title")).toBeFocused();
+  await expect(page.locator("[data-plan-check]")).toContainText("small cohort");
+  await expect(page.locator("[data-plan-check]")).not.toContainText(
+    "Applied the saved revision",
+  );
+  expect(externalRequests).toEqual([]);
+});
+
+test("completing an older rhythm reflection preserves exact-row focus", async ({ page }) => {
+  await importTwoSessionClosedTrades(page);
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  for (const note of ["Review the earlier session.", "Review the latest session."]) {
+    await page.locator(
+      '[data-dashboard-review-progress] button[data-trade-review-origin="dashboard-review-progress"]',
+    ).click();
+    const review = page.locator("[data-trade-review-backdrop]");
+    await review.locator("#review-note").fill(note);
+    await review.getByRole("button", { name: "Mark reviewed" }).click();
+  }
+
+  await page.locator('button[data-session-closeout-reflection="dashboard"]').click();
+  let reflection = page.getByRole("dialog", { name: "New daily reflection" });
+  await expect(reflection.locator("#daily-entry-date")).toHaveValue("2026-07-09");
+  await reflection.locator("#daily-entry-note").fill("Complete the latest session first.");
+  await injectNextPlanCheckAncestorHidden(page);
+  await reflection.getByRole("button", { name: "Complete reflection" }).click();
+  await expect(page.locator('[data-reflection-session="2026-07-09"]')).toBeFocused();
+  const planCheckOrigin = page.locator('[data-review-clear-plan-check-origin="journal"]');
+  await expect(planCheckOrigin).toHaveAttribute("aria-hidden", "true");
+  await expect(page.locator('button[data-review-clear-plan-check="journal"]')).not.toBeFocused();
+  await planCheckOrigin.evaluate((element) => element.removeAttribute("aria-hidden"));
+
+  const olderRow = page.locator('[data-reflection-session="2026-07-08"]');
+  await olderRow.locator('button[data-daily-entry-rhythm-date="2026-07-08"]').click();
+  reflection = page.getByRole("dialog", { name: "New daily reflection" });
+  await expect(reflection.locator("#daily-entry-date")).toHaveValue("2026-07-08");
+  await reflection.locator("#daily-entry-note").fill("Complete the earlier session afterward.");
+  await reflection.getByRole("button", { name: "Complete reflection" }).click();
+
+  const rebuiltOlderRow = page.locator('[data-reflection-session="2026-07-08"]');
+  await expect(rebuiltOlderRow).toBeFocused();
+  await expect(page.locator('[data-review-clear-plan-check-origin="journal"]'))
+    .toHaveAttribute("data-session-closeout-date", "2026-07-09");
+  await expect(page.locator('button[data-review-clear-plan-check="journal"]')).not.toBeFocused();
+});
+
+test("stale, duplicated, and displaced session-closeout reflection controls fail without writing", async ({
+  page,
+}) => {
+  const externalRequests = logExternalRequests(page);
+  await clearDashboardReviewQueue(page, { completeReflection: false });
+  const storageAfterReview = await storageSnapshot(page);
+
+  let action = page.locator('button[data-session-closeout-reflection="dashboard"]');
+  await injectNextReflectionDestinationDuplicate(page);
+  await action.click();
+  let error = page.locator('[data-session-closeout-reflection-error="dashboard"]');
+  await expect(error).toBeFocused();
+  await expect(page.locator("[data-daily-entry-backdrop]")).toHaveCount(0);
+
+  action = page.locator('button[data-session-closeout-reflection="dashboard"]');
+  await action.evaluate((element) => {
+    element.setAttribute("data-session-closeout-date", "2026-07-08");
+  });
+  await action.click();
+  error = page.locator('[data-session-closeout-reflection-error="dashboard"]');
+  await expect(error).toBeFocused();
+  await expect(error).toContainText("could not open the exact latest-session reflection");
+  await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
+  await expect(page.locator("[data-daily-entry-backdrop]")).toHaveCount(0);
+
+  action = page.locator('button[data-session-closeout-reflection="dashboard"]');
+  await action.evaluate((element) => {
+    element.insertAdjacentElement("afterend", element.cloneNode(true) as Element);
+  });
+  await action.first().click();
+  error = page.locator('[data-session-closeout-reflection-error="dashboard"]');
+  await expect(error).toBeFocused();
+  await expect(page.locator('button[data-session-closeout-reflection="dashboard"]')).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Journal", exact: true }).click();
+  action = page.locator('button[data-session-closeout-reflection="journal"]');
+  await action.evaluate((element) => {
+    const shell = document.querySelector<HTMLElement>(".app-shell");
+    if (shell === null) throw new Error("The app shell is unavailable.");
+    shell.append(element);
+  });
+  await action.click();
+  error = page.locator('[data-session-closeout-reflection-error="journal"]');
+  await expect(error).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Journal", exact: true })).toBeVisible();
+  await expect(page.locator(".app-shell > [data-session-closeout-reflection]")).toHaveCount(0);
+  await expect(page.locator("[data-daily-entry-backdrop]")).toHaveCount(0);
+
+  expect(await storageSnapshot(page)).toEqual(storageAfterReview);
+  expect(externalRequests).toEqual([]);
+});
 
 test("clear Dashboard and Journal queues explicitly continue into full-journal Plan Check", async ({ page, context }) => {
   const externalRequests = logExternalRequests(page);
@@ -264,25 +569,31 @@ test("clear Dashboard and Journal queues explicitly continue into full-journal P
 test("waiting, empty, and fictional journals do not expose a review-clear insight action", async ({ page }) => {
   await openEmptyJournal(page);
   await expect(page.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+  await expect(page.locator("[data-session-closeout-reflection]")).toHaveCount(0);
   await page.getByRole("button", { name: "Explore demo journal" }).click();
   await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
   await expect(page.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+  await expect(page.locator("[data-session-closeout-reflection]")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Open review journal" })).toBeVisible();
 
   await importOneClosedTrade(page);
   await page.getByRole("button", { name: "Dashboard", exact: true }).click();
   await expect(page.getByRole("heading", { name: "1 review waiting" })).toBeVisible();
   await expect(page.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+  await expect(page.locator("[data-session-closeout-reflection]")).toHaveCount(0);
   await page.getByRole("button", { name: "Journal", exact: true }).click();
   await expect(page.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+  await expect(page.locator("[data-session-closeout-reflection]")).toHaveCount(0);
 
   const openOnlyPage = await page.context().newPage();
   try {
     await importOneOpenTrade(openOnlyPage);
     await openOnlyPage.getByRole("button", { name: "Dashboard", exact: true }).click();
     await expect(openOnlyPage.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+    await expect(openOnlyPage.locator("[data-session-closeout-reflection]")).toHaveCount(0);
     await openOnlyPage.getByRole("button", { name: "Journal", exact: true }).click();
     await expect(openOnlyPage.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+    await expect(openOnlyPage.locator("[data-session-closeout-reflection]")).toHaveCount(0);
   } finally {
     await openOnlyPage.close();
   }
@@ -310,9 +621,11 @@ test("a confirmed import commit recovery suppresses stale review-clear actions",
   await page.getByRole("button", { name: "Dashboard", exact: true }).click();
   await expect(page.getByRole("button", { name: "Finish saved import" })).toHaveCount(1);
   await expect(page.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+  await expect(page.locator("[data-session-closeout-reflection]")).toHaveCount(0);
   await page.getByRole("button", { name: "Journal", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Journal", exact: true })).toBeVisible();
   await expect(page.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+  await expect(page.locator("[data-session-closeout-reflection]")).toHaveCount(0);
 
   await page.getByRole("button", { name: "Dashboard", exact: true }).click();
   await page.getByRole("button", { name: "Finish saved import" }).click();
@@ -321,9 +634,9 @@ test("a confirmed import commit recovery suppresses stale review-clear actions",
   }).click();
   await expect(page.locator("[data-import-receipt-review-continuation]")).toBeVisible();
   await page.getByRole("button", { name: "Dashboard", exact: true }).click();
-  await expect(page.locator('button[data-review-clear-plan-check="dashboard"]')).toHaveCount(1);
+  await expect(page.locator('button[data-session-closeout-reflection="dashboard"]')).toHaveCount(1);
   await page.getByRole("button", { name: "Journal", exact: true }).click();
-  await expect(page.locator('button[data-review-clear-plan-check="journal"]')).toHaveCount(1);
+  await expect(page.locator('button[data-session-closeout-reflection="journal"]')).toHaveCount(1);
 });
 
 test("a confirmed manual commit recovery suppresses stale review-clear actions", async ({ page }) => {
@@ -347,16 +660,18 @@ test("a confirmed manual commit recovery suppresses stale review-clear actions",
   await page.getByRole("button", { name: "Dashboard", exact: true }).click();
   await expect(page.locator("[data-manual-capture-review-failure]")).toBeVisible();
   await expect(page.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+  await expect(page.locator("[data-session-closeout-reflection]")).toHaveCount(0);
   await page.getByRole("button", { name: "Journal", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Journal", exact: true })).toBeVisible();
   await expect(page.locator("[data-review-clear-plan-check]")).toHaveCount(0);
+  await expect(page.locator("[data-session-closeout-reflection]")).toHaveCount(0);
 
   await page.getByRole("button", { name: "Retry review continuation" }).click();
   await expect(page.locator("[data-manual-capture-review-continuation]")).toBeVisible();
   await page.getByRole("button", { name: "Dashboard", exact: true }).click();
-  await expect(page.locator('button[data-review-clear-plan-check="dashboard"]')).toHaveCount(1);
+  await expect(page.locator('button[data-session-closeout-reflection="dashboard"]')).toHaveCount(1);
   await page.getByRole("button", { name: "Journal", exact: true }).click();
-  await expect(page.locator('button[data-review-clear-plan-check="journal"]')).toHaveCount(1);
+  await expect(page.locator('button[data-session-closeout-reflection="journal"]')).toHaveCount(1);
 });
 
 test("a manual recovery scan never exposes review-clear navigation before reconciliation", async ({ page }) => {
@@ -392,7 +707,10 @@ test("a manual recovery scan never exposes review-clear navigation before reconc
     const observer = new MutationObserver((records) => {
       for (const record of records) {
         for (const added of record.addedNodes) {
-          if (contains(added, "[data-review-clear-plan-check]")) {
+          if (contains(
+            added,
+            "[data-review-clear-plan-check], [data-session-closeout-reflection]",
+          )) {
             document.documentElement.dataset.reviewClearRecoveryLeak = "1";
           }
           if (contains(added, "[data-manual-capture-review-continuation]")) {
@@ -414,9 +732,9 @@ test("a manual recovery scan never exposes review-clear navigation before reconc
     document.documentElement.dataset.reviewClearRecoveryLeak
   ))).toBe("0");
   await page.getByRole("button", { name: "Dashboard", exact: true }).click();
-  await expect(page.locator('button[data-review-clear-plan-check="dashboard"]')).toHaveCount(1);
+  await expect(page.locator('button[data-session-closeout-reflection="dashboard"]')).toHaveCount(1);
   await page.getByRole("button", { name: "Journal", exact: true }).click();
-  await expect(page.locator('button[data-review-clear-plan-check="journal"]')).toHaveCount(1);
+  await expect(page.locator('button[data-session-closeout-reflection="journal"]')).toHaveCount(1);
 });
 
 test("a no-result recovery scan stays closed through Dashboard and releases the current Journal", async ({ page }) => {
@@ -439,14 +757,18 @@ test("a no-result recovery scan stays closed through Dashboard and releases the 
             ? added
             : added.querySelector('[aria-labelledby="dashboard-title"]');
           if (dashboard === null) continue;
-          if (dashboard.querySelector("[data-review-clear-plan-check]") !== null) {
+          if (dashboard.querySelector(
+            "[data-review-clear-plan-check], [data-session-closeout-reflection]",
+          ) !== null) {
             document.documentElement.dataset.reviewClearNoResultLeak = "1";
           }
           document.querySelector<HTMLButtonElement>('button[data-tab="journal"]')?.click();
           const journal = screen.querySelector('[aria-labelledby="journal-title"]');
           if (journal !== null) {
             document.documentElement.dataset.reviewClearMidScanJournal = "1";
-            if (journal.querySelector("[data-review-clear-plan-check]") !== null) {
+            if (journal.querySelector(
+              "[data-review-clear-plan-check], [data-session-closeout-reflection]",
+            ) !== null) {
               document.documentElement.dataset.reviewClearMidScanJournalLeak = "1";
             }
           }

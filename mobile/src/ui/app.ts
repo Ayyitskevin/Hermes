@@ -9,9 +9,9 @@ import {
   firstReviewQueueTrade,
 } from "../application/review-queue";
 import {
-  buildReviewClearPlanCheckContinuation,
-  type ReviewClearPlanCheckContinuation,
-} from "../application/review-clear-plan-check-continuation";
+  buildSessionCloseoutContinuation,
+  type SessionCloseoutContinuation,
+} from "../application/session-closeout-continuation";
 import {
   buildExactAccountTradeScope,
 } from "../application/account-overview";
@@ -115,6 +115,15 @@ import {
   reviewClearPlanCheckFailure,
   showReviewClearPlanCheckFailure,
 } from "./review-clear-plan-check-continuation";
+import {
+  bindSessionCloseoutReflectionContinuation,
+  clearSessionCloseoutReflectionContinuationBinding,
+  openSessionCloseoutReflectionDestination,
+  removeDisplacedSessionCloseoutReflectionArtifacts,
+  sessionCloseoutReflectionAction,
+  sessionCloseoutReflectionFailure,
+  showSessionCloseoutReflectionFailure,
+} from "./session-closeout-reflection-continuation";
 import {
   bindReportsView,
   focusReportSection,
@@ -527,7 +536,7 @@ function dashboardView(
   snapshot: JournalWorkspaceSnapshot,
   browser: TradeBrowserResult,
   importContinuation: DashboardImportContinuation | null,
-  planCheckContinuation: ReviewClearPlanCheckContinuation | null,
+  closeoutContinuation: SessionCloseoutContinuation | null,
 ): string {
   if (importContinuation?.kind === "confirmed-recovery") {
     return dashboardImportRecoveryView(importContinuation);
@@ -543,28 +552,37 @@ function dashboardView(
     ? ""
     : ` data-dashboard-review-subject="${escapeHtml(nextReview.tradeSubjectId)}"`;
   if (
-    planCheckContinuation !== null
+    closeoutContinuation !== null
     && (
-      planCheckContinuation.origin !== "dashboard"
+      closeoutContinuation.origin !== "dashboard"
       || nextReview !== null
-      || planCheckContinuation.completedTradeCount
+      || closeoutContinuation.completedTradeCount
         !== snapshot.reviewProgress.completedTrades
     )
   ) {
-    throw new Error("The Dashboard review-clear Plan Check continuation is inconsistent.");
+    throw new Error("The Dashboard session closeout continuation is inconsistent.");
   }
-  const reviewClearOrigin = planCheckContinuation === null
+  const closeoutOrigin = closeoutContinuation === null
     ? ""
-    : ' data-review-clear-plan-check-origin="dashboard"';
+    : closeoutContinuation.kind === "reflection"
+      ? ' data-session-closeout-reflection-origin="dashboard"'
+      : ` data-review-clear-plan-check-origin="dashboard" data-session-closeout-date="${escapeHtml(closeoutContinuation.latestSessionIsoDate)}"`;
   const reviewProgressAction = nextReview === null
-    ? planCheckContinuation === null
+    ? closeoutContinuation === null
       ? `<button class="secondary-button" type="button" data-route="journal">Open review journal</button>`
-      : reviewClearPlanCheckAction(planCheckContinuation)
+      : closeoutContinuation.kind === "reflection"
+        ? sessionCloseoutReflectionAction(closeoutContinuation)
+        : reviewClearPlanCheckAction(closeoutContinuation.planCheck)
     : reviewTradeAction(
       nextReview,
       nextReview.reviewStatus === "draft" ? "Continue next review" : "Review next trade",
       "dashboard-review-progress",
     );
+  const closeoutGuidance = closeoutContinuation?.kind === "reflection"
+    ? `<p class="helper-text" data-session-closeout-guidance>Trade reviews are clear. Finish the ${closeoutContinuation.reflection.status === "draft" ? "draft" : "missing"} latest trading-session reflection before the contextual Plan Check handoff. Reflection text stays outside performance analytics.</p>`
+    : closeoutContinuation?.kind === "plan-check"
+      ? `<p class="helper-text" data-session-closeout-guidance>Trade reviews and the latest trading-session reflection are complete. Plan Check is ready with observational full-journal evidence.</p>`
+      : "";
   return `<section class="screen-stack" aria-labelledby="dashboard-title">
     <div class="screen-heading">
       <div><p class="eyebrow">${escapeHtml(snapshot.accountLabel)} · ${escapeHtml(snapshot.periodLabel)}</p><h1 id="dashboard-title">Dashboard</h1></div>
@@ -576,14 +594,19 @@ function dashboardView(
       <strong class="${resultClass(performance.netPnl)}">${escapeHtml(signedCurrency(performance.netPnl, snapshot.currencyCode))}</strong>
       <span>${escapeHtml(signedR(performance.netR, "—"))} · ${countNoun(performance.tradeCount, "trade")} with realized P&amp;L${performance.rTradeCount === performance.tradeCount ? "" : ` · R on ${performance.rTradeCount}`}${hasInterimResults ? " · includes interim partial exits" : ""}</span>
     </article>
-    <article class="card review-progress-card" data-dashboard-review-progress="${reviewProgressState}"${reviewProgressSubject}${reviewClearOrigin}>
+    <article class="card review-progress-card" data-dashboard-review-progress="${reviewProgressState}"${reviewProgressSubject}${closeoutOrigin}>
       <div class="section-title"><div><p class="card-label">WEEKLY REVIEW RHYTHM</p><h2 id="dashboard-review-progress-title" data-dashboard-review-progress-title="${reviewProgressState}"${reviewProgressSubject} tabindex="-1">${reviewQueue.waitingTradeCount === 0 ? "Review queue clear" : `${countNoun(reviewQueue.waitingTradeCount, "review")} waiting`}</h2></div><strong>${snapshot.reviewProgress.streakSessions} session streak</strong></div>
       <p>${snapshot.reviewProgress.completedTrades} completed · ${countNoun(snapshot.reviewProgress.draftTrades, "draft")} · ${snapshot.reviewProgress.reviewedSessions} of ${snapshot.reviewProgress.tradingSessions} trading sessions reviewed.</p>
+      ${closeoutGuidance}
       <div class="quick-actions review-progress-actions">
         ${reviewProgressAction}
         <button class="text-button" type="button" data-route="reports" data-report-target="review-session-coverage-title">View session evidence</button>
       </div>
-      ${planCheckContinuation === null ? "" : reviewClearPlanCheckFailure(planCheckContinuation)}
+      ${closeoutContinuation === null
+        ? ""
+        : closeoutContinuation.kind === "reflection"
+          ? sessionCloseoutReflectionFailure(closeoutContinuation)
+          : reviewClearPlanCheckFailure(closeoutContinuation.planCheck)}
     </article>
     ${importContinuation === null ? "" : dashboardImportContinuationCard(importContinuation)}
     <div class="metric-grid">
@@ -613,7 +636,7 @@ function dashboardView(
 function journalView(
   snapshot: JournalWorkspaceSnapshot,
   playbookTradeScope: PlaybookTradeScopeProjection,
-  planCheckContinuation: ReviewClearPlanCheckContinuation | null,
+  closeoutContinuation: SessionCloseoutContinuation | null,
   playbookLibrary: readonly JournalPlaybookDefinitionRecord[],
 ): string {
   const today = snapshot.provenance === "local"
@@ -642,7 +665,7 @@ function journalView(
       <strong>${snapshot.reviewProgress.completedTrades} completed</strong>
       <span>${snapshot.reviewProgress.pendingTrades} waiting · ${snapshot.reviewProgress.draftTrades} drafts · ${snapshot.reviewProgress.streakSessions} consecutive reviewed sessions</span>
     </article>
-    ${reviewQueueSection(snapshot, planCheckContinuation)}
+    ${reviewQueueSection(snapshot, closeoutContinuation)}
     ${dailyReflectionRhythmSection(snapshot, today)}
     <section aria-labelledby="daily-notes-title">
       <div class="section-title"><h2 id="daily-notes-title" tabindex="-1">Daily notes</h2><span>${snapshot.dailyJournal.length} entries</span></div>
@@ -745,7 +768,7 @@ function viewFor(
   persistence: JournalApplication["persistence"],
   browser: TradeBrowserResult,
   dashboardImportContinuation: DashboardImportContinuation | null,
-  reviewClearPlanCheckContinuation: ReviewClearPlanCheckContinuation | null,
+  sessionCloseoutContinuation: SessionCloseoutContinuation | null,
   manualCapture: ManualCaptureReviewContinuation | null,
   importReceiptReview: ImportReceiptReviewContinuation | null,
   importReceiptReviewPageStart: number,
@@ -758,7 +781,7 @@ function viewFor(
       snapshot,
       browser,
       dashboardImportContinuation,
-      reviewClearPlanCheckContinuation,
+      sessionCloseoutContinuation,
     );
     case "trades": return tradesView(snapshot, browser, manualCapture);
     case "journal":
@@ -768,7 +791,7 @@ function viewFor(
       return journalView(
         snapshot,
         playbookTradeScope,
-        reviewClearPlanCheckContinuation,
+        sessionCloseoutContinuation,
         playbookLibrary,
       );
     case "reports": return reportsView(snapshot);
@@ -1479,11 +1502,15 @@ export async function startApp({ root, application, onboarding }: AppDependencie
     const knownCommitRecoveryIsPending = manualRecoveryScanIsPending
       || pendingManualCaptureReference !== null
       || pendingImportReceiptReview?.origin === "confirmed-post-commit";
-    const reviewClearPlanCheckContinuation = (
+    const sessionCloseoutMaximumDate = snapshot.provenance === "local"
+      ? workspaceTodayIsoDate(snapshot.timeZone)
+      : null;
+    const sessionCloseoutContinuation = (
       (tab === "dashboard" || tab === "journal")
       && !knownCommitRecoveryIsPending
+      && sessionCloseoutMaximumDate !== null
     )
-      ? buildReviewClearPlanCheckContinuation(snapshot, tab)
+      ? buildSessionCloseoutContinuation(snapshot, tab, sessionCloseoutMaximumDate)
       : null;
     const playbookTradeScope = tab === "journal"
       ? preparePlaybookTradeScope(snapshot)
@@ -1491,15 +1518,17 @@ export async function startApp({ root, application, onboarding }: AppDependencie
     if (screen) {
       clearDashboardImportContinuationBinding(root);
       clearReviewClearPlanCheckContinuationBinding(root);
+      clearSessionCloseoutReflectionContinuationBinding(root);
       removeDisplacedDashboardImportArtifacts(root);
       removeDisplacedReviewClearPlanCheckArtifacts(root);
+      removeDisplacedSessionCloseoutReflectionArtifacts(root);
       screen.innerHTML = viewFor(
         tab,
         snapshot,
         application.persistence,
         browser,
         dashboardImportContinuation,
-        reviewClearPlanCheckContinuation,
+        sessionCloseoutContinuation,
         manualCaptureForView,
         tab === "more" ? importReceiptReviewContinuation : null,
         importReceiptReviewPageStart,
@@ -1623,11 +1652,12 @@ export async function startApp({ root, application, onboarding }: AppDependencie
         },
       });
     }
-    if (reviewClearPlanCheckContinuation !== null) {
+    if (sessionCloseoutContinuation?.kind === "plan-check") {
+      const planCheckContinuation = sessionCloseoutContinuation.planCheck;
       bindReviewClearPlanCheckContinuation(
         root,
         snapshot,
-        reviewClearPlanCheckContinuation,
+        planCheckContinuation,
         {
           open: (continuation) => {
             manualCaptureAttemptGeneration += 1;
@@ -1653,6 +1683,50 @@ export async function startApp({ root, application, onboarding }: AppDependencie
             showReviewClearPlanCheckFailure(root, continuation);
             announceStatus(
               "The exact Plan Check continuation was unavailable. Your journal did not change.",
+            );
+          },
+        },
+      );
+    }
+    if (
+      sessionCloseoutContinuation?.kind === "reflection"
+      && sessionCloseoutMaximumDate !== null
+    ) {
+      bindSessionCloseoutReflectionContinuation(
+        root,
+        snapshot,
+        sessionCloseoutMaximumDate,
+        sessionCloseoutContinuation,
+        {
+          open: (continuation) => {
+            manualCaptureAttemptGeneration += 1;
+            importReceiptReviewAttemptGeneration += 1;
+            render("journal", false);
+            try {
+              openSessionCloseoutReflectionDestination(
+                root,
+                snapshot,
+                sessionCloseoutMaximumDate,
+                continuation,
+              );
+              announceStatus(
+                "Review queue complete. The exact latest trading-session reflection opened before Plan Check.",
+              );
+            } catch {
+              render(continuation.origin, false);
+              showSessionCloseoutReflectionFailure(root, continuation);
+              announceStatus(
+                "The exact session reflection continuation was unavailable. Your journal did not change.",
+              );
+            }
+          },
+          fail: (continuation) => {
+            manualCaptureAttemptGeneration += 1;
+            importReceiptReviewAttemptGeneration += 1;
+            render(continuation.origin, false);
+            showSessionCloseoutReflectionFailure(root, continuation);
+            announceStatus(
+              "The exact session reflection continuation was unavailable. Your journal did not change.",
             );
           },
         },

@@ -1330,6 +1330,38 @@ archive/digest/export/restore shape, financial definition, dependency, native
 source, file access, network path, advice, signal, order, or brokerage
 execution. The six write-capable exceptions remain fixed.
 
+Reflection-Aware Session Closeout v1 is a separate Core product-hardening
+increment outside the historical Slice D counters. It narrows the contextual
+Review Clear continuation without changing the global Reports menu: after the
+queue reconciles clear, Hermes inspects the latest nonfuture session represented
+in the visible seven-session reflection rhythm. A missing reflection exposes
+**Write latest reflection**; a unique draft exposes **Continue latest
+reflection** with its exact entry ID, version, and revision frozen; only a
+completed latest-session reflection exposes the existing **Open plan check**
+action. If no eligible visible session exists, no contextual closeout action is
+derived. Users may still open Plan Check directly from Reports at any time.
+
+The reflection action is an explicit navigation composition, not a new write
+path. Activation rederives the clear queue and latest-session identity, validates
+one canonical Dashboard or Journal source, renders Journal, validates one exact
+reflection-rhythm row/action, activates that existing continuation, and proves
+the editor is locked to the captured date. Missing, draft, stale, displaced,
+duplicated, hidden, or focus-time-changing evidence fails back to the exact
+source with one focused generic error before any save. Draft saves return focus
+to the exact rhythm row; completing the reflection redraws Journal and focuses
+the newly eligible Plan Check action without automatic navigation. An unresolved
+manual-recovery scan or confirmed import/manual-save recovery suppresses both
+contextual steps until reconciliation.
+
+This increment adds no schema, migration, command, receipt, completion flag,
+archive/digest/export/restore shape, report definition, financial formula,
+preference, dependency, native source, file access, network path, advice, signal,
+order, or brokerage execution. Reflection persistence remains owned by the
+existing Daily Journal exact-command path, so the six write-capable exceptions
+stay fixed. Subjective reflection content remains excluded from Plan Check and
+all performance analytics. User-authored reflection templates remain separate
+open work.
+
 Account Review Coverage v1 is the thirty-eighth bounded Slice D increment and
 the thirty-second derived-only presentation/reporting/navigation increment. It
 adds the governed definition and exact cohort route described above immediately
@@ -1568,6 +1600,14 @@ heads, and exact review-definition snapshots. The v5 checksum is
 Explicit Apply stores the selected revision; ad hoc text stays null-linked, and
 legacy review-derived names are never guessed or promoted. User-authored
 reflection templates remain open.
+
+Reflection-Aware Session Closeout v1 is likewise a separate derived Core
+hardening increment outside the historical tally. It composes the existing
+Daily Reflection Rhythm and Review-Clear Plan Check continuations: the latest
+visible nonfuture session must have a completed reflection before the contextual
+Plan Check action appears. Direct Reports navigation, all governed report
+definitions, schema v5, archive formats, and the six write-capable exceptions
+remain unchanged.
 
 The outer archive envelope remains v1 while native `sqlite-table-set` payload
 v2 carries schema v5 and browser `browser-session-state` payload v3 carries the
