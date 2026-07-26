@@ -1,10 +1,112 @@
 # Hermes Journal — active mobile handoff
 
 
-Status: Reflection-Aware Session Closeout v1 locally verified · downstream review
+Status: Evidence-Linked Weekly Review v1 locally verified · downstream review
 pending · updated 2026-07-26
 
 ## Current handoff
+
+task: Deliver a checksum-pinned Evidence-Linked Weekly Review that connects the
+newest five recorded trading sessions and the immediately prior five to exact
+trade-review and daily-reflection evidence without introducing a financial
+comparison or durable report state.
+
+stage: codex
+
+lane: fleet-handoff
+
+produced:
+
+- Work is isolated in `/home/kevin-lee/ai-workspace/codex/hermes-beta-readiness`
+  on `codex/hermes-beta-readiness`, based on `origin/main` at `f7e2929` and the
+  prior local Reflection-Aware Session Closeout commit `6b22526`. The separate
+  dirty `hermes` worktree was not edited.
+- Added `mobile/src/core/evidence-linked-weekly-review-report.ts`. Definition
+  `evidence-linked-weekly-review-v1` is pinned by SHA-256
+  `aa22d3477dde427be1e7db2a61a540f671c13020bcab60863155cef442a220c9`
+  and pins Review Session Coverage v1 as its validated session/assignment source.
+- Fixed `newest_five` and `prior_five` groups always exist and contain adjacent
+  recorded trading sessions, not calendar weeks. Fewer than ten retained
+  sessions exposes available evidence plus an explicit insufficient-history
+  state; ten or more exposes two complete blocks but no delta or conclusion.
+- Each block separately counts any saved review coverage, fully completed
+  all-contributor review coverage, and missing/draft/completed exact-date daily
+  heads. Older sessions/assignments and no-trade heads are explicit exclusions.
+  Compound evidence identity binds date, stable subject, review/coverage state,
+  reflection state, and the nullable reflection entry ID/version/revision tuple.
+- Added the Reports section, thirteen-target navigator entry, app-owned 25-row
+  pagination, stable-ID trade continuation, and central activation-time
+  rederivation. Stale, moved, cloned, duplicated, retagged, cardinality-mismatched,
+  or alternate-valid-ID evidence fails closed before opening a sheet or writing.
+- Added focused core/view/browser coverage and integrated restore equality,
+  review-edit and Daily Journal authored-field neutrality, active-head void/
+  rollback exclusion, report fingerprints, navigation, source metadata, and
+  report-sheet focus behavior. README, Product Blueprint, Local Ledger, iOS
+  Roadmap, Mac acceptance, and this handoff now record thirteen semantic targets,
+  eleven governed reports, and nine shared non-Symbol continuation sources.
+- P&L, currency, whole-trade outcomes, authored reflection fields, process score,
+  rates, comparisons, rankings, causal claims, predictions, and advice are not
+  consumed or calculated. No schema, migration, store command, archive/digest/
+  export shape, preference, dependency, native source, network, security, order,
+  signal, or brokerage-execution path changed. The preserved 38/32/6 historical
+  tally is unchanged.
+
+verified:
+
+- `cd mobile && npm run typecheck` — exit 0. `npm test` — 986/986 across 86
+  files. `npm run test:boundary` — 2/2. `npm run test:integrity` — 130/130.
+- `cd mobile && npm run test:e2e` — 150/150 production-Chromium journeys,
+  including five focused Weekly Review journeys plus full navigation, report
+  continuation, restore, trade-browser, and review regressions.
+- `cd mobile && npm run build` and final `npm run ios:sync` — exit 0; 111 modules
+  transformed, five JavaScript chunks, and only
+  `@capacitor-community/sqlite@8.1.0` registered. CocoaPods and xcodebuild were
+  explicitly skipped on Linux.
+- `cd mobile && npm run test:bundle` — 6/6. `npm run test:ios-sync` — 8/8.
+  `npm run verify:bundle` — largest `assets/app-CHIgyxW6.js` at
+  486,612/500,000 bytes. `npm run verify:ios-sync` — nine production files copied
+  byte-for-byte at SHA-256
+  `1180044c49bd5499017e760d063e873120e7d7e517b30af9d9efb5ca86131d45`;
+  generated identity, SQLite registration, native drift, and lock drift passed.
+- `git diff --check` — exit 0. The independent read-only diff audit found no
+  release-blocking production-code or security defect. Its alternate-valid-ID
+  coverage finding was fixed by adding Weekly Review to the shared nine-source
+  adversarial loop and the local save/rebuild heading-focus journey; the two
+  affected files passed 32/32 before the final full 150/150 run. Its Mac
+  metadata wording finding was also corrected.
+
+assumptions:
+
+- “Weekly” is a workflow label. Membership is strictly ordinal over retained
+  canonical trading sessions; weekends, no-trade gaps, runtime clock, and Trade
+  Browser state cannot move a session between blocks.
+- Completion is process evidence, not performance or quality evidence. Any-saved
+  review coverage remains distinct from every-contributor completed coverage,
+  and authored reflection content is not graded.
+- Linux Vitest and production Chromium prove repository/browser behavior only.
+  Generated iOS bundle/config equality is pre-native evidence, not SQLCipher,
+  VoiceOver, keyboard, lifecycle, multi-scene, or physical-device acceptance.
+
+open:
+
+- HOLD native acceptance until the updated `docs/mobile/MAC_HANDOFF.md`
+  procedure records SQLCipher-derived report/head equality, VoiceOver,
+  hardware-keyboard focus, safe areas, Dynamic Type, lifecycle, two scenes,
+  Simulator, and physical-iPhone evidence. Every native row is NOT RUN here.
+- P&L delta, win rate, profit factor, R, or any financial current-versus-prior
+  interpretation remains deferred. Adding one requires an explicitly approved,
+  checksum-pinned financial definition and human review; do not infer it from
+  this process-only report.
+- The main production chunk has only 13,388 bytes of remaining 500,000-byte
+  headroom. Further report UI growth should address that constraint explicitly.
+- Direct-main publication, deployment, hosted CI, guard-layer evidence, and
+  Sonnet Stage 2 sign-off remain downstream. This lane made no push, PR, merge,
+  deploy, cloud, native, or public-release claim.
+
+## Prior milestone — Reflection-Aware Session Closeout v1
+
+Status: Reflection-Aware Session Closeout v1 locally verified · downstream review
+pending · updated 2026-07-26
 
 task: Close the highest-value gap in the private daily loop by requiring the
 latest visible trading-session reflection before the contextual Review Clear →

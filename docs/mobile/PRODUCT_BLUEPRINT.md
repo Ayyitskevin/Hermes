@@ -474,7 +474,7 @@ financial/performance comparisons remain separate work. This derived-only
 report adds no schema, migration, store command, archive shape, digest input,
 preference, native source, dependency, or network path.
 
-A dedicated browser archive test proves all ten governed reports recompute
+A dedicated browser archive test proves all eleven governed reports recompute
 identically after export and restore.
 
 The count-only Direction Mix report uses definition
@@ -687,11 +687,11 @@ store, archive, or governed report-definition change. Saved presets, persistent
 or report scope, and vocabulary/playbook management remain separate work.
 
 An eighth increment, Reports Navigator v1, reorganizes only the existing
-Reports presentation. Its current twelve-target semantic menu follows DOM
-order—Performance Summary, Journal Curve, Review Session Coverage, Account
-Review Coverage, Direction Mix, Symbol Breakdown, Opening Weekday Mix, Plan
-Check, Mistake Patterns, Emotion Patterns, Tag Patterns, then Setup Breakdown—
-ten governed reports plus the two summary targets—and every destination has a
+Reports presentation. Its current thirteen-target semantic menu follows DOM
+order—Performance Summary, Journal Curve, Weekly Review, Review Session
+Coverage, Account Review Coverage, Direction Mix, Symbol Breakdown, Opening
+Weekday Mix, Plan Check, Mistake Patterns, Emotion Patterns, Tag Patterns, then
+Setup Breakdown—eleven governed reports plus the two summary targets—and every destination has a
 stable focusable heading plus a return path. Dashboard's Review Session
 Coverage and Plan Check shortcuts land on
 their headings. In-page jumps measure the live top chrome,
@@ -705,10 +705,10 @@ exclusions, exact values, ordering, pagination, archive inputs, and state/report
 digests are unchanged.
 
 A ninth increment, Report Trade Continuation v1, completes the explainable
-pattern-to-trade loop without adding a route or detail surface. Every Review
-Session Coverage, Direction Mix, Symbol Breakdown, Opening Weekday Mix, Plan
-Check, Mistake Patterns, Emotion Patterns, Tag Patterns, and Setup Breakdown
-contributor emits
+pattern-to-trade loop without adding a route or detail surface. Every Weekly
+Review, Review Session Coverage, Direction Mix, Symbol Breakdown, Opening
+Weekday Mix, Plan Check, Mistake Patterns, Emotion Patterns, Tag Patterns, and
+Setup Breakdown contributor emits
 **Open trade** only after its stable trade-subject ID resolves to exactly one
 current trade. The existing review
 sheet opens in place with an allowlisted
@@ -717,7 +717,7 @@ asset class, account, and session. One abortable delegated listener covers
 initially rendered and progressively appended contributors and report groups.
 Rendering requires exactly one stable-ID match and aborts an incoherent report.
 Symbol Breakdown retains its specialized exact group/row/action validator. For
-the other eight sources, the controlled render captures the original section,
+the other nine sources, the controlled render captures the original section,
 group, evidence list, row, action, evidence ordinal, stable subject, and
 source-specific semantic identity. Activation re-runs the current governed
 builder and requires the captured tuple to remain unique and exact: Plan
@@ -831,6 +831,31 @@ now links directly to the report. This transient full-workspace report consumes
 no Trades scope, Daily Journal content, P&L, currency, outcomes, URL, persisted
 presentation state, archive, or digest and adds no persistence or financial
 definition.
+
+Evidence-Linked Weekly Review v1 is a separate derived Core reporting
+increment outside the preserved numbered Slice D sequence. Its immutable
+definition `evidence-linked-weekly-review-v1` is pinned by checksum
+`aa22d3477dde427be1e7db2a61a540f671c13020bcab60863155cef442a220c9`
+and pins Review Session Coverage v1 as its validated session-assignment source.
+The Reports surface places it immediately after Journal Curve. Fixed
+`newest_five` and `prior_five` groups contain adjacent recorded trading
+sessions, not calendar weeks, and remain visible with zero or partial history.
+Older sessions/assignments and no-trade daily heads are disclosed as explicit
+exclusions. A 5-versus-5 state is available only with ten retained sessions;
+insufficient history never prompts more trading.
+
+Each group keeps any saved review coverage, fully completed all-contributor
+review coverage, and missing/draft/completed reflection-head counts separate.
+Every included date/trade assignment carries its current review/coverage state
+and exact nullable reflection-head identity. The shared continuation binder
+rederives the report and requires the original section, group, list, row,
+compound identity, action, and ordinal before opening the stable-ID trade;
+app-owned 25-row pagination can register only the exact next suffix. Authored
+reflection content/process score, P&L, outcomes, rates, scores, comparisons,
+causal claims, predictions, and recommendations are not inputs or outputs.
+The feature adds no schema, store command, archive/digest/export shape,
+preference, dependency, native source, or network path, and restore recomputes
+exact equality.
 
 A seventeenth increment, Dashboard Recent Trade Continuation v1, makes the
 existing four newest projected Dashboard rows actionable without redefining
@@ -1379,9 +1404,10 @@ subjects at activation, and validates the focused destination. Any stale,
 detached, duplicated, tampered, or non-reconciling source or destination restores
 the prior tab and exact browser state with visible failure. The action never
 opens a review automatically, and no report scope is persisted. Account Review
-Coverage intentionally has no **Open trade** action; the shared non-Symbol
-per-trade continuation contract therefore remains eight sources. Reports now
-expose twelve semantic targets and ten governed reports.
+Coverage intentionally has no **Open trade** action and did not itself add a
+per-trade source. The later Weekly Review source brings the shared non-Symbol
+continuation contract to nine sources. Reports now expose thirteen semantic
+targets and eleven governed reports.
 
 Matching-runtime export/restore recomputes equal version, checksum, accounts,
 groups, counts, and subject identities. The report remains count-only and
@@ -1608,6 +1634,14 @@ visible nonfuture session must have a completed reflection before the contextual
 Plan Check action appears. Direct Reports navigation, all governed report
 definitions, schema v5, archive formats, and the six write-capable exceptions
 remain unchanged.
+
+Evidence-Linked Weekly Review v1 is another separate derived Core reporting
+increment outside that tally. Reports now has thirteen semantic targets and
+eleven governed reports. Its newest-five/prior-five session blocks reuse only
+existing calendar, review-coverage, and exact daily-head state; they introduce
+no financial definition, durable state, or write-capable exception. A later
+P&L comparison remains deferred pending a separately governed and approved
+financial definition.
 
 The outer archive envelope remains v1 while native `sqlite-table-set` payload
 v2 carries schema v5 and browser `browser-session-state` payload v3 carries the

@@ -1,6 +1,6 @@
 # Hermes Journal iOS product roadmap
 
-Status: active delivery roadmap · updated 2026-07-25
+Status: active delivery roadmap · updated 2026-07-26
 
 The authoritative product, audience, stack, pricing, and validation decisions
 live in [the product blueprint](PRODUCT_BLUEPRINT.md). This document tracks the
@@ -52,7 +52,8 @@ under the provisional identifier until that gate is cleared.
   Navigator v1, Report Trade Continuation v1, Mistake Patterns v1, Emotion
   Patterns v1, Tag Patterns v1, Direction Mix v1, Symbol Breakdown v1,
   Opening Weekday Mix v1,
-  Review Session Coverage v1, Account Review Coverage v1, Dashboard Recent
+  Review Session Coverage v1, Evidence-Linked Weekly Review v1, Account Review
+  Coverage v1, Dashboard Recent
   Trade Continuation v1, Exact
   Setup Facet v1, Review Queue Focus v1, Calendar-Day Reflection Continuation
   v1, Daily Reflection Return Focus v1, Exact Scoped Activity-Day Stepper v1,
@@ -454,6 +455,25 @@ observed plugin/device behavior:
   counts are cross-checks only. P&L, currency, Daily Journal, outcomes, and
   Trade Browser scope are not consumed; no rate, ranking, reward, advice,
   schema, store, archive, or digest-shape change is included.
+- Evidence-Linked Weekly Review v1 is a separate derived Core reporting
+  increment outside the preserved Slice D counters. Definition
+  `evidence-linked-weekly-review-v1` is pinned by SHA-256
+  `aa22d3477dde427be1e7db2a61a540f671c13020bcab60863155cef442a220c9`
+  and pins Review Session Coverage v1 by version and checksum. Fixed
+  `newest_five` and `prior_five` groups contain adjacent recorded trading
+  sessions, not calendar weeks, and remain visible with zero or partial
+  history. Older sessions/assignments and no-trade reflection heads are
+  explicit exclusions. Fewer than ten retained sessions shows available
+  evidence but no comparison and never asks the user to trade more.
+  Each group separately counts sessions with any saved review coverage,
+  sessions whose every exact contributor has completed coverage for that date,
+  and missing/draft/completed current reflection heads. Exact evidence identity
+  binds date, stable subject, review and coverage state, reflection state, and
+  the nullable entry-version identity. P&L, currency, outcomes, authored
+  reflection fields, process score, rates, deltas, conclusions, rankings,
+  predictions, and advice are not inputs or outputs. The feature adds no schema,
+  migration, store command, archive/digest/export shape, preference, dependency,
+  native source, or network path; matching-runtime restore recomputes equality.
 - Account Review Coverage v1 is the thirty-eighth bounded Slice D increment and
   the thirty-second derived-only presentation/projection increment. Definition
   `account-review-coverage-report-v1` is pinned by SHA-256
@@ -472,7 +492,7 @@ observed plugin/device behavior:
   review-state scope built from empty browser state. Activation revalidates the
   cohort and destination, focuses the exact filter summary, and restores the
   prior tab and browser state on mismatch. This route uses its own cohort
-  binder, not the eight non-Symbol per-trade continuation sources. No report or
+  binder, not the nine non-Symbol per-trade continuation sources. No report or
   route state enters persistence; matching-runtime export/restore recomputes
   identical version, checksum, accounts, groups, counts, and stable subjects.
   Account CRUD, broker identity, and financial account comparisons remain open.
@@ -486,7 +506,7 @@ observed plugin/device behavior:
   every card shows its account and separates scoped contribution from
   whole-trade P&L. Session state survives internal navigation and valid ledger
   refreshes, then resets on mode switch/reload. Dashboard headline/equity/review
-  and all ten governed reports intentionally remain whole-workspace.
+  and all eleven governed reports intentionally remain whole-workspace.
 - Structured Trades Facets v1 adds fixed exact asset-class, direction,
   position-state, and review-state controls over already-scoped cards. The four
   facets AND with normalized search and never change scope evidence, exact P&L,
@@ -828,10 +848,11 @@ observed plugin/device behavior:
   summary. Production Chromium proves pointer, Enter, Space, sequential Tab,
   stale refresh, report/storage neutrality, 44-point controls, and no overflow
   at 320 and 421 CSS pixels with 200% text. No disclosure state is persisted.
-- Reports Navigator v1 exposes twelve semantic targets: Performance Summary,
-  Journal Curve, Review Session Coverage, Account Review Coverage, Direction
-  Mix, Symbol Breakdown, Opening Weekday Mix, Plan Check, Mistake Patterns,
-  Emotion Patterns, Tag Patterns, and Setup Breakdown in DOM order.
+- Reports Navigator v1 exposes thirteen semantic targets: Performance Summary,
+  Journal Curve, Evidence-Linked Weekly Review, Review Session Coverage,
+  Account Review Coverage, Direction Mix, Symbol Breakdown, Opening Weekday Mix,
+  Plan Check, Mistake Patterns, Emotion Patterns, Tag Patterns, and Setup
+  Breakdown in DOM order.
   Dashboard enters Review Session Coverage or Plan Check directly, every
   section returns to the menu, and jumps preserve
   opened disclosures while moving focus below measured chrome without animation. At
@@ -846,8 +867,9 @@ observed plugin/device behavior:
   checksum, cohort, evidence-order, or pagination change.
 - Report Trade Continuation v1 opens the existing exact trade review/detail
   sheet in place from every Direction Mix, Symbol Breakdown, Opening Weekday
-  Mix, Review Session Coverage, Plan Check, Mistake Patterns, Emotion Patterns,
-  Tag Patterns, and Setup Breakdown contributor. Stable
+  Mix, Evidence-Linked Weekly Review, Review Session Coverage, Plan Check,
+  Mistake Patterns, Emotion Patterns, Tag Patterns, and Setup Breakdown
+  contributor. Stable
   subject IDs are
   validated at render and activation; asset
   class, account, and session disambiguate duplicate symbols; a replaceable
@@ -855,7 +877,7 @@ observed plugin/device behavior:
   covers progressively appended rows and groups. A missing or duplicate
   render-time match aborts an incoherent report; activation-time invalid
   identity/source data shows a focused error without inert state or a store
-  call. The eight non-Symbol sources now bind every original action to its
+  call. The nine non-Symbol sources now bind every original action to its
   section, group, list, row, ordinal, and current source-specific governed
   identity. Only its captured app-owned pagination control may register the
   exact next bounded page of up to 25 rows or five groups; copied or
@@ -865,7 +887,7 @@ observed plugin/device behavior:
   while a save or reconciliation refresh that rebuilds the report returns to
   the allowlisted source heading.
   Production Chromium proves offline demo inspection, exact-ID-over-label
-  behavior, conflicting retained Trade Browser scope/search/facets, all-eight
+  behavior, conflicting retained Trade Browser scope/search/facets, all-nine
   alternate-valid-ID rejection, exact app-owned group/evidence paging,
   copied-suffix and replaced-control rejection, action cardinality, semantic
   and DOM-node tamper rejection, disclosure/DOM/scroll/report/storage
@@ -996,7 +1018,8 @@ Durable trade/day annotations, Trade Browser Scope v1, Structured Trades Facets
 v1, Dynamic Review Facets v1, Reports Navigator v1, Report Trade Continuation
 v1, Mistake Patterns v1, Emotion Patterns v1, Tag Patterns v1, Direction Mix
 v1, Symbol Breakdown v1, Opening Weekday Mix v1, Review Session Coverage v1,
-Account Review Coverage v1, Dashboard Recent Trade Continuation v1, Exact Setup
+Evidence-Linked Weekly Review v1, Account Review Coverage v1, Dashboard Recent
+Trade Continuation v1, Exact Setup
 Facet v1, Review Queue Focus v1, Calendar-Day
 Reflection Continuation v1, Daily Reflection Return Focus v1, Compact Trades
 Filters v1, Exact Scoped Activity-Day Stepper v1, Dashboard Review Return
@@ -1006,9 +1029,9 @@ Overview v1, Manual Capture Review Continuation v1, Generic CSV Receipt Review
 Continuation v1, Daily Reflection Rhythm Continuation v1, Exact Playbook Scope
 v1, Exact Playbook Draft Scope v1, Quick Review Continuation v1, Dashboard
 Import Continuation v1, Review-Clear Plan Check Continuation v1,
-matching-runtime local restore, and all ten governed reports are implemented.
+matching-runtime local restore, and all eleven governed reports are implemented.
 Thirty-eight bounded Slice D increments are implemented in total; thirty-two
-remain derived-only. Reports exposes twelve semantic targets.
+remain derived-only. Reports exposes thirteen semantic targets.
 Durable Daily Journal, Report Trade Continuation, Dashboard Recent Trade
 Continuation, Quick Review Continuation, Calendar-Day Reflection Continuation,
 and Daily Reflection Rhythm Continuation are the six write-capable exceptions.
@@ -1027,6 +1050,10 @@ latest visible nonfuture session reflection to be completed before the contextua
 Review Clear action advances to Plan Check, while leaving direct Reports access,
 schema v5, archive payloads, report definitions, and persistence contracts
 unchanged.
+Evidence-Linked Weekly Review v1 is likewise outside the historical tally. It
+adds one governed, checksum-pinned 5-plus-5 recorded-session workflow report
+without adding durable state or a financial definition. P&L delta and other
+financial comparisons remain deferred pending an explicitly approved contract.
 
 The native archive payload is v2 and the browser payload is v3. Legacy native
 v1/schema v4 and browser v2 restore only after original state/report/summary

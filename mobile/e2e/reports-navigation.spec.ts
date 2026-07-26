@@ -15,6 +15,11 @@ const REPORT_DESTINATIONS = [
     returnLink: ".chart-card .report-menu-link",
   },
   {
+    link: "Weekly review",
+    target: "#weekly-review-title",
+    returnLink: "[data-weekly-review] > .section-title .report-menu-link",
+  },
+  {
     link: "Review session coverage",
     target: "#review-session-coverage-title",
     returnLink:
@@ -162,6 +167,26 @@ async function reportFingerprint(page: Page): Promise<unknown> {
       curve: {
         label: document.querySelector(".equity-chart")?.getAttribute("aria-label"),
         points: document.querySelector(".equity-line")?.getAttribute("points"),
+      },
+      weeklyReview: {
+        metadata: text("[data-weekly-review] .weekly-review-meta"),
+        comparison: text("[data-weekly-review-comparison]"),
+        groups: Array.from(
+          document.querySelectorAll<HTMLElement>(
+            "[data-weekly-review-group] > summary",
+          ),
+        ).map((summary) => summary.textContent?.replace(/\s+/gu, " ").trim()),
+        evidence: attributes(
+          "[data-weekly-review-evidence]",
+          "data-weekly-review-evidence",
+        ),
+        actions: Array.from(document.querySelectorAll<HTMLElement>(
+          "[data-weekly-review-evidence] .report-trade-action",
+        )).map((action) => [
+          action.getAttribute("data-review-trade"),
+          action.getAttribute("data-trade-review-report-source"),
+          action.getAttribute("aria-label"),
+        ]),
       },
       reviewSessions: {
         metadata: text(
@@ -428,6 +453,7 @@ test(
     const reviewSessionGroups = page.locator(
       "[data-review-session-coverage-group]",
     );
+    const weeklyReviewGroups = page.locator("[data-weekly-review-group]");
     const mistakeGroup = page.locator(
       '[data-mistake-patterns-group-index="0"]',
     );
@@ -443,6 +469,9 @@ test(
     for (let index = 0; index < await reviewSessionGroups.count(); index += 1) {
       await reviewSessionGroups.nth(index).locator(":scope > summary").click();
     }
+    for (let index = 0; index < await weeklyReviewGroups.count(); index += 1) {
+      await weeklyReviewGroups.nth(index).locator(":scope > summary").click();
+    }
     await accountReviewGroup.locator(":scope > summary").click();
     await directionGroup.locator("summary").click();
     await symbolGroup.locator("summary").click();
@@ -454,6 +483,9 @@ test(
     await setupGroup.locator("summary").click();
     for (let index = 0; index < await reviewSessionGroups.count(); index += 1) {
       await expect(reviewSessionGroups.nth(index)).toHaveAttribute("open", "");
+    }
+    for (let index = 0; index < await weeklyReviewGroups.count(); index += 1) {
+      await expect(weeklyReviewGroups.nth(index)).toHaveAttribute("open", "");
     }
     await expect(accountReviewGroup).toHaveAttribute("open", "");
     await expect(directionGroup).toHaveAttribute("open", "");
@@ -487,6 +519,9 @@ test(
     await expectUnobscured(menuHeading);
     for (let index = 0; index < await reviewSessionGroups.count(); index += 1) {
       await expect(reviewSessionGroups.nth(index)).toHaveAttribute("open", "");
+    }
+    for (let index = 0; index < await weeklyReviewGroups.count(); index += 1) {
+      await expect(weeklyReviewGroups.nth(index)).toHaveAttribute("open", "");
     }
     await expect(accountReviewGroup).toHaveAttribute("open", "");
     await expect(directionGroup).toHaveAttribute("open", "");
@@ -1271,6 +1306,7 @@ test(
     await expectTouchTarget(narrowAccountAction);
 
     const summaries = page.locator([
+      "[data-weekly-review-group] > summary",
       "[data-review-session-coverage-group] > summary",
       "[data-account-review-coverage-account] > summary",
       "[data-direction-mix-group] > summary",
@@ -1305,6 +1341,8 @@ test(
         "[data-report-navigation] *",
         "[data-report-overview]",
         "[data-report-overview] *",
+        "[data-weekly-review]",
+        "[data-weekly-review] *",
         "[data-review-session-coverage]",
         "[data-review-session-coverage] *",
         "[data-account-review-coverage]",
@@ -1380,6 +1418,9 @@ test(
 
     await page.getByRole("button", { name: "Reports", exact: true }).click();
     await expect(page.locator(".topbar")).toHaveCSS("position", "static");
+    const weeklyReviewGroup = page.locator(
+      '[data-weekly-review-group="newest_five"]',
+    );
     const reviewSessionGroup = page.locator(
       '[data-review-session-coverage-group="current_streak"]',
     );
@@ -1400,6 +1441,7 @@ test(
       '[data-tag-patterns-group-index="0"]',
     );
     await reviewSessionGroup.locator(":scope > summary").click();
+    await weeklyReviewGroup.locator(":scope > summary").click();
     await accountReviewGroup.locator(":scope > summary").click();
     await directionGroup.locator(":scope > summary").click();
     await symbolGroup.locator(":scope > summary").click();
@@ -1409,6 +1451,7 @@ test(
     await emotionGroup.locator(":scope > summary").click();
     await tagGroup.locator(":scope > summary").click();
     await expect(reviewSessionGroup).toHaveAttribute("open", "");
+    await expect(weeklyReviewGroup).toHaveAttribute("open", "");
     await expect(accountReviewGroup).toHaveAttribute("open", "");
     await expect(directionGroup).toHaveAttribute("open", "");
     await expect(symbolGroup).toHaveAttribute("open", "");
@@ -1420,6 +1463,7 @@ test(
 
     const controls = page.locator([
       "a[data-report-target]",
+      "[data-weekly-review-group] > summary",
       "[data-review-session-coverage-group] > summary",
       "[data-account-review-coverage-account] > summary",
       "[data-direction-mix-group] > summary",
@@ -1430,6 +1474,7 @@ test(
       "[data-emotion-patterns-group-index] > summary",
       "[data-tag-patterns-group-index] > summary",
       "[data-setup-performance-group-index] > summary",
+      '[data-weekly-review-group="newest_five"][open] .report-trade-action',
       '[data-review-session-coverage-group="current_streak"][open] .report-trade-action',
       '[data-account-review-coverage-account="demo-account-primary"][open] [data-account-review-coverage-route]',
       '[data-direction-mix-group="long"][open] .report-trade-action',
@@ -1496,6 +1541,7 @@ test(
       reports: Array.from(document.querySelectorAll<HTMLElement>([
         "[data-report-navigation]",
         "[data-report-overview]",
+        "[data-weekly-review]",
         "[data-review-session-coverage]",
         "[data-account-review-coverage]",
         "[data-direction-mix]",
@@ -1539,6 +1585,9 @@ test(
 
     await page.getByRole("button", { name: "Reports", exact: true }).click();
     expect(await reportFingerprint(page)).toEqual(fullWorkspaceReportBeforeTrades);
+    const weeklyReviewGroup = page.locator(
+      '[data-weekly-review-group="newest_five"]',
+    );
     const reviewSessionGroup = page.locator(
       '[data-review-session-coverage-group="current_streak"]',
     );
@@ -1554,6 +1603,7 @@ test(
     const emotionGroup = page.locator('[data-emotion-patterns-group-index="0"]');
     const tagGroup = page.locator('[data-tag-patterns-group-index="0"]');
     const setupGroup = page.locator('[data-setup-performance-group-index="0"]');
+    await weeklyReviewGroup.locator("summary").click();
     await reviewSessionGroup.locator("summary").click();
     await directionGroup.locator("summary").click();
     await symbolGroup.locator("summary").click();
@@ -1563,6 +1613,7 @@ test(
     await emotionGroup.locator("summary").click();
     await tagGroup.locator("summary").click();
     await setupGroup.locator("summary").click();
+    await expect(weeklyReviewGroup).toHaveAttribute("open", "");
     await expect(reviewSessionGroup).toHaveAttribute("open", "");
     await expect(directionGroup).toHaveAttribute("open", "");
     await expect(symbolGroup).toHaveAttribute("open", "");
@@ -1614,6 +1665,27 @@ test(
     await expectUnobscured(action);
     expect(Math.abs(await page.evaluate(() => window.scrollY) - scrollBefore))
       .toBeLessThanOrEqual(1);
+    const weeklyReviewAction = page.locator(
+      '[data-weekly-review-trade="demo-subject-qqq"] .report-trade-action',
+    );
+    await expect(weeklyReviewAction).toHaveAccessibleName(
+      "Open QQQ trade for the newest five recorded trading sessions on 2026-07-09 — ETF, Demo Swing, Jul 9 · Morning",
+    );
+    await weeklyReviewAction.click();
+    const weeklyReviewDialog = page.getByRole("dialog", {
+      name: /QQQ trade review · ETF · Demo Swing · Jul 9 · Morning/u,
+    });
+    await expect(weeklyReviewDialog).toBeVisible();
+    await expect(
+      weeklyReviewDialog.locator("[data-trade-review-report-context]"),
+    ).toHaveText(
+      "Opened from Weekly review. This full-workspace report does not use or change your Trades filters.",
+    );
+    await page.keyboard.press("Escape");
+    await expect(weeklyReviewDialog).toHaveCount(0);
+    await expect(weeklyReviewAction).toBeFocused();
+    await expectUnobscured(weeklyReviewAction);
+
     const reviewSessionAction = page.locator(
       '[data-review-session-coverage-trade="demo-subject-qqq"] .report-trade-action',
     );
@@ -1765,6 +1837,11 @@ test(
     };
 
     for (const candidate of [
+      {
+        action: weeklyReviewAction,
+        originalId: "demo-subject-qqq",
+        alternateId: "demo-subject-aapl",
+      },
       {
         action: reviewSessionAction,
         originalId: "demo-subject-qqq",

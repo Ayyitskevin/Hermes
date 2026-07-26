@@ -1,10 +1,10 @@
 # Hermes Journal local ledger contract
 
-Status: implemented execution + versioned trade/day review + schema-v5 Local Playbook Library + reflection-aware session closeout + receipt/rhythm projections + ten governed derived reports + trade-browser scope/facets + local restore + journal integrity suite (unsupported-instrument fail-closed, golden fixtures, projection invariants, active-head void/rollback report exclusion, open/partial realized consistency) · 2026-07-26
+Status: implemented execution + versioned trade/day review + schema-v5 Local Playbook Library + reflection-aware session closeout + receipt/rhythm projections + eleven governed derived reports + trade-browser scope/facets + local restore + journal integrity suite (unsupported-instrument fail-closed, golden fixtures, projection invariants, active-head void/rollback report exclusion, open/partial realized consistency) · 2026-07-26
 
 The current workspace contains 38 bounded Slice D increments: 32 derived-only
 presentation/projection increments and six write-capable exceptions.
-Reports exposes 12 semantic targets and ten governed reports.
+Reports exposes 13 semantic targets and eleven governed reports.
 Local Playbook Library V1 is a separate Core product increment outside those
 historical counters; the preserved 38/32/6 tally is not reclassified.
 
@@ -1257,6 +1257,38 @@ is transient presentation only. No report state or result enters SQLite,
 browser journal state, export/restore, archive shape, or report-input digests;
 restore recomputes the report from existing calendar and current-review inputs.
 
+Evidence-Linked Weekly Review v1 is a separate derived Core reporting increment
+outside the preserved Slice D counters. Definition
+`evidence-linked-weekly-review-v1` is pinned by SHA-256
+`aa22d3477dde427be1e7db2a61a540f671c13020bcab60863155cef442a220c9`
+and pins the Review Session Coverage v1 dependency by version and checksum.
+It validates unique strictly ascending canonical calendar sessions, then builds
+two fixed groups: newest zero through five recorded trading sessions and the
+zero through five immediately before them. Both groups always exist. Sessions
+and assignments older than the ten-session inclusion boundary are counted as
+explicit exclusions; weekends, no-trade gaps, runtime clock, and Trade Browser
+scope do not affect membership.
+
+Each group separately conserves sessions, session–trade assignments, sessions
+with any saved review coverage, and sessions whose every exact contributor has
+completed review coverage for that date. Current daily-reflection heads are
+joined only by exact session date and counted once as missing, draft, or
+completed. Included-session heads, older-session heads, and no-trade heads
+conserve all current daily heads. Exact evidence identity binds date, stable
+trade subject, current review and coverage state, reflection state, and the
+nullable entry-version ID/version/revision tuple. Repeated multi-session trades
+remain separate date-scoped assignments and may appear in both groups. Invalid,
+duplicated, stale, moved, cloned, or tampered source evidence fails closed.
+
+Fewer than ten retained sessions shows available evidence but no 5-versus-5
+comparison and never asks the user to trade more. At ten or more sessions the
+UI exposes two complete adjacent blocks but computes no delta or conclusion.
+P&L, currency, whole-trade outcomes, rates, authored reflection fields, process
+score, ranking, reward, causal claim, prediction, and advice are not inputs or
+outputs. The report is derived-only: no schema, migration, store command,
+archive/digest/export shape, preference, dependency, native source, or network
+path changes, and matching-runtime restore recomputes exact equality.
+
 Account Review Coverage v1 is the thirty-eighth bounded Slice D increment and
 the thirty-second derived-only presentation/projection increment. It stays
 inside the same derived-report boundary and adds no ledger fact. Definition
@@ -1285,7 +1317,7 @@ built from empty Trade Browser state. Activation rederives the report, validates
 the captured stable account/state/count and exact destination cards, focuses
 the filter summary, and restores the prior tab and exact browser state if any
 check fails. Account Review Coverage uses this separate cohort binder; it does
-not join or change the eight non-Symbol per-trade continuation sources.
+  not join or change the nine non-Symbol per-trade continuation sources.
 
 No report, route, scope, focus, or failure state enters SQLite, browser journal
 state, preferences, export/restore, archive shape, or report-input digests.
@@ -1296,17 +1328,17 @@ Native SQLCipher, VoiceOver, hardware-keyboard, lifecycle/multi-scene, and
 Dynamic Type acceptance are NOT RUN on Linux and remain a Mac/iPhone gate.
 
 Reports Navigator v1 remains inside that same derived boundary. It adds no
-scope or result state: its twelve semantic in-page links target Performance
-Summary, Journal Curve, Review Session Coverage, Account Review Coverage,
-Direction Mix, Symbol Breakdown, Opening Weekday Mix, Plan Check, Mistake
-Patterns, Emotion Patterns, Tag Patterns, and Setup Breakdown markup. Dashboard
+scope or result state: its thirteen semantic in-page links target Performance
+Summary, Journal Curve, Weekly Review, Review Session Coverage, Account Review
+Coverage, Direction Mix, Symbol Breakdown, Opening Weekday Mix, Plan Check,
+Mistake Patterns, Emotion Patterns, Tag Patterns, and Setup Breakdown markup. Dashboard
 shortcuts may enter Review Session Coverage and
 Plan Check directly. Activating a link scrolls and focuses
 current DOM only; open disclosure state survives because no report is rebuilt.
 The responsive top-bar position and clipped-control focus correction are
 presentation behavior only. No navigation value enters SQLite, browser journal
 state, local preferences, export/restore, archive digests, report-input digests,
-or governed definitions. All ten governed report builders receive the full
+or governed definitions. All eleven governed report builders receive the full
 workspace snapshot and retain the same checksums, cohorts, exact values,
 ordering, and progressive limits.
 
@@ -1316,14 +1348,15 @@ trade-subject ID must resolve to exactly one trade in the reconciled full
 snapshot before Hermes renders an **Open trade** control, and activation repeats
 that exact validation against the current render snapshot. Symbols, visible
 labels, DOM position, and Trade Browser search are never identity fallback.
-The allowlisted Review-Session-Coverage/Direction/Symbol-Breakdown/Opening-
-Weekday/Plan/Mistake/Emotion/Tag/Setup source and captured trigger live only in the current sheet
+The allowlisted Weekly-Review/Review-Session-Coverage/Direction/Symbol-
+Breakdown/Opening-Weekday/Plan/Mistake/Emotion/Tag/Setup source and captured
+trigger live only in the current sheet
 closure and DOM attributes.
 They do not enter
 SQLite, browser journal state, Trade Browser state, preferences, URLs, exports,
 restores, digests, report definitions, or archives. Opening and closing perform
 no store operations. Symbol Breakdown retains its specialized exact
-group/row/action registration. For each of the other eight sources, the
+group/row/action registration. For each of the other nine sources, the
 controlled render captures the original section, group, evidence list, row,
 action, evidence ordinal, stable subject ID, and exact source-specific semantic
 identity. Activation rebuilds the current governed projection and accepts only
@@ -1502,7 +1535,7 @@ or plugin-runtime evidence.
   read cannot reveal details, move focus, enable confirmation/commit, or mutate
   the empty destination; the replacement file must earn its own preview.
   Successful commit focuses stable rendered content.
-- All ten governed reports remain derived-only across native and browser
+- All eleven governed reports remain derived-only across native and browser
   export/restore. A matching-runtime restored snapshot must recompute identical
   versions, checksums, cohorts, exclusions, fixed or exact group order, evidence
   order, values, and stable contributor identities; no report output is restored
@@ -1719,7 +1752,7 @@ exact nonzero account + closed + review cohort routing from empty browser state,
 activation-time identity/count/destination validation, filter-summary focus,
 prior-state rollback, storage/network neutrality, matching-runtime export/
 restore equality, and 320/421px 200% reflow. This coverage uses no pagination
-claim and leaves the eight non-Symbol per-trade action sources unchanged.
+  claim and leaves the nine non-Symbol per-trade action sources unchanged.
 Reports Navigator coverage adds an
 ordered navigation landmark, direct Dashboard entry, return paths, live-header
 offset focus, preserved disclosure/DOM state, governed metric/curve/report
@@ -1727,10 +1760,11 @@ fingerprints, preference neutrality, 44-point controls, and fully visible
 keyboard focus with no internal or document overflow at 320px/200% text and at
 the 421px/200% breakpoint edge.
 Report Trade Continuation coverage adds exact render/activation identity,
-escaped source/action metadata, progressive Review Session Coverage, Direction,
-Symbol Breakdown, Opening Weekday, Plan, Mistake, Emotion, Tag, and Setup row/group actions,
+  escaped source/action metadata, progressive Evidence-Linked Weekly Review,
+  Review Session Coverage, Direction, Symbol Breakdown, Opening Weekday, Plan,
+  Mistake, Emotion, Tag, and Setup row/group actions,
 nested-child post-bind delegation, exact-ID-over-visible-label selection,
-  all-eight non-Symbol alternate-valid-ID rejection, exact source-specific
+  all-nine non-Symbol alternate-valid-ID rejection, exact source-specific
   group/list/row/ordinal semantics, genuine bounded row/group registration,
   copied-suffix/no-op/cross-control and detached-control rejection, original-
   node and action-cardinality checks, fail-closed unknown/retagged/moved/

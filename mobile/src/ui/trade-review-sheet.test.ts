@@ -193,6 +193,11 @@ describe("trade review sheet", () => {
       localWorkspace(),
       "opening-weekday-mix",
     );
+    const weeklyReviewHtml = tradeReviewSheetTemplate(
+      trade(),
+      localWorkspace(),
+      "weekly-review",
+    );
     const symbolHtml = tradeReviewSheetTemplate(
       trade(),
       localWorkspace(),
@@ -232,6 +237,10 @@ describe("trade review sheet", () => {
       'data-trade-review-report-context="opening-weekday-mix"',
     );
     expect(openingWeekdayHtml).toContain("Opened from Opening weekday mix.");
+    expect(weeklyReviewHtml).toContain(
+      'data-trade-review-report-context="weekly-review"',
+    );
+    expect(weeklyReviewHtml).toContain("Opened from Weekly review.");
     expect(reviewSessionCoverageHtml).toContain(
       'data-trade-review-report-context="review-session-coverage"',
     );
@@ -602,6 +611,19 @@ describe("trade review sheet", () => {
     );
     expect(reviewSessionCoverageAction).toContain(
       "Open &lt;AAPL&gt; trade for the Jul 2 reviewed trading session — Stock, Secondary &amp; retirement, Jul 2 · Afternoon",
+    );
+
+    const weeklyReviewAction = reportTradeAction(
+      snapshot,
+      "subject-2",
+      "weekly-review",
+      "the newest five recorded trading sessions on 2026-07-02",
+    );
+    expect(weeklyReviewAction).toContain(
+      'data-trade-review-report-source="weekly-review"',
+    );
+    expect(weeklyReviewAction).toContain(
+      "Open &lt;AAPL&gt; trade for the newest five recorded trading sessions on 2026-07-02 — Stock, Secondary &amp; retirement, Jul 2 · Afternoon",
     );
 
     const mistakeAction = reportTradeAction(

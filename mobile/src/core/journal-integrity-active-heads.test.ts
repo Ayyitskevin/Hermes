@@ -21,6 +21,7 @@ import type { LedgerExecution } from "./ledger";
 import { buildAccountReviewCoverageReport } from "./account-review-coverage-report";
 import { buildDirectionMixReport } from "./direction-mix-report";
 import { buildEmotionPatternsReport } from "./emotion-patterns-report";
+import { buildEvidenceLinkedWeeklyReviewReport } from "./evidence-linked-weekly-review-report";
 import { buildMistakePatternsReport } from "./mistake-patterns-report";
 import { buildOpeningWeekdayMixReport } from "./opening-weekday-mix-report";
 import { buildPlanAdherenceReport } from "./plan-adherence-report";
@@ -75,7 +76,7 @@ function ledgerExecutions(snapshot: JournalLedgerSnapshot): LedgerExecution[] {
   }));
 }
 
-/** Harvest every trade subject ID published by any of the ten governed reports. */
+/** Harvest every trade subject ID published by any of the eleven governed reports. */
 function allGovernedReportSubjects(workspace: JournalWorkspaceSnapshot): {
   readonly subjects: readonly string[];
   readonly byReport: Readonly<Record<string, readonly string[]>>;
@@ -91,6 +92,7 @@ function allGovernedReportSubjects(workspace: JournalWorkspaceSnapshot): {
   const weekday = buildOpeningWeekdayMixReport(workspace);
   const account = buildAccountReviewCoverageReport(workspace);
   const reviewSessions = buildReviewSessionCoverageReport(workspace);
+  const weeklyReview = buildEvidenceLinkedWeeklyReviewReport(workspace);
 
   const byReport: Record<string, string[]> = {
     symbol: symbol.groups.flatMap((group) => [...group.tradeSubjectIds]),
@@ -107,6 +109,9 @@ function allGovernedReportSubjects(workspace: JournalWorkspaceSnapshot): {
     // Review-session coverage is session-keyed; evidence still must not invent
     // subjects outside the current workspace trade set.
     reviewSessions: workspace.trades.map((trade) => trade.tradeSubjectId),
+    weeklyReview: [...new Set(weeklyReview.groups.flatMap((group) => (
+      group.evidence.map((evidence) => evidence.tradeSubjectId)
+    )))],
   };
 
   const totalTradeCounts = {
@@ -121,6 +126,7 @@ function allGovernedReportSubjects(workspace: JournalWorkspaceSnapshot): {
     account: account.metadata.totalTradeCount,
     // Session-keyed report: bound by assignment/session counts, not trade total.
     reviewSessions: reviewSessions.metadata.totalAssignmentCount,
+    weeklyReview: weeklyReview.metadata.includedAssignmentCount,
   };
 
   // Flatten unique published subjects (setup/plan may exclude open; still must
@@ -187,7 +193,7 @@ describe("active-head void/rollback report exclusion", () => {
     expect(beforeSubjects).toHaveLength(2);
     const beforePublished = allGovernedReportSubjects(beforeWorkspace);
     for (const [name, count] of Object.entries(beforePublished.totalTradeCounts)) {
-      if (name === "reviewSessions") {
+      if (name === "reviewSessions" || name === "weeklyReview") {
         // Session assignments come from execution-day coverage of current trades.
         expect(count).toBeGreaterThan(0);
         continue;

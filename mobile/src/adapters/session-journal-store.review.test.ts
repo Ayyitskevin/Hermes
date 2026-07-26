@@ -20,6 +20,7 @@ import {
 } from "../application/prepare-trade-review";
 import { buildDirectionMixReport } from "../core/direction-mix-report";
 import { buildEmotionPatternsReport } from "../core/emotion-patterns-report";
+import { buildEvidenceLinkedWeeklyReviewReport } from "../core/evidence-linked-weekly-review-report";
 import { buildMistakePatternsReport } from "../core/mistake-patterns-report";
 import { buildOpeningWeekdayMixReport } from "../core/opening-weekday-mix-report";
 import { buildReviewSessionCoverageReport } from "../core/review-session-coverage-report";
@@ -327,6 +328,9 @@ describe("browser session trade reviews", () => {
       const beforeDirection = buildDirectionMixReport(
         workspaceSnapshotFromLedger(first.ledger),
       );
+      const beforeWeeklyReview = buildEvidenceLinkedWeeklyReviewReport(
+        workspaceSnapshotFromLedger(first.ledger),
+      );
       const beforeMistakes = buildMistakePatternsReport(
         workspaceSnapshotFromLedger(first.ledger),
       );
@@ -359,6 +363,9 @@ describe("browser session trade reviews", () => {
         workspaceSnapshotFromLedger(edited.ledger),
       );
       const afterDirection = buildDirectionMixReport(
+        workspaceSnapshotFromLedger(edited.ledger),
+      );
+      const afterWeeklyReview = buildEvidenceLinkedWeeklyReviewReport(
         workspaceSnapshotFromLedger(edited.ledger),
       );
       const afterMistakes = buildMistakePatternsReport(
@@ -395,6 +402,7 @@ describe("browser session trade reviews", () => {
         tradeSubjectIds: [tradeSubjectId],
       });
       expect(afterDirection).toEqual(beforeDirection);
+      expect(afterWeeklyReview).toEqual(beforeWeeklyReview);
       expect(afterOpeningWeekdays).toEqual(beforeOpeningWeekdays);
       expect(afterSymbols).toEqual(beforeSymbols);
       expect(beforeReviewSessions.metadata).toMatchObject({

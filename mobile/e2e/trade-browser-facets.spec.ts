@@ -43,6 +43,14 @@ async function reportFingerprint(page: Page): Promise<unknown> {
         label: document.querySelector(".equity-chart")?.getAttribute("aria-label"),
         points: document.querySelector(".equity-line")?.getAttribute("points"),
       },
+      weeklyReview: {
+        metadata: text("[data-weekly-review] .weekly-review-meta"),
+        groups: text("[data-weekly-review] .weekly-review-groups"),
+        evidence: attributes(
+          "[data-weekly-review-evidence]",
+          "data-weekly-review-evidence",
+        ),
+      },
       direction: {
         metadata: text("[data-direction-mix] .direction-mix-meta"),
         groups: text("[data-direction-mix] .direction-mix-groups"),
