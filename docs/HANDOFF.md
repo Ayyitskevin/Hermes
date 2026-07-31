@@ -1,10 +1,103 @@
 # Hermes Journal — active mobile handoff
 
+Status: M0 Linux candidate locally coherent · native and publication gates held
+· updated 2026-07-30
+
+## Current M0 handoff
+
+task: Complete the authorized Hermes M0 correctness, bundle-headroom,
+dependency, ordinary-CI, beta-scope, and backlog packet while preserving the
+OpenCode workflow unchanged.
+
+stage: codex
+
+lane: fleet-handoff
+
+produced:
+
+- Branch `kimi/hermes-m0`, based on exact main
+  `f7e29292161676605ef151d0ef066fba4c720c37`, remains local only.
+- Implementation anchor before the containing documentation-only commit:
+  `efd2a3da6b38043e2f37965f2970e68d5f28a277`.
+- Recovery commits:
+  `45c4f3edd954cc5d666ef202f0a4d8fe31332d5c`,
+  `6bc3d26d0b81e77ce48013cb0759e835743a58b3`, and
+  `f66608ec0822d37b0241725853fa2caefc8d0a04`.
+- Bundle commit `496a22084b6f112fc00af348c32c2422ef0aa446`
+  establishes deterministic `domain`, `ui`, and `reports` ownership, retains
+  startup in the entry, enforces 300,000 raw bytes per JavaScript chunk, and
+  fails closed on alternate graph paths and ambiguous HTML/JavaScript loading
+  surfaces.
+- Lockfile-only commit `391d08d209f8b589dd9b51b2d610fa703e71fb4a`
+  updates `brace-expansion` 5.0.9, `postcss` 8.5.25, `nanoid` 3.3.16, and
+  `tar` 7.5.22 without changing `mobile/package.json`.
+- Ordinary-CI commit `efd2a3da6b38043e2f37965f2970e68d5f28a277`
+  pins both checkout uses plus setup-python/setup-node and gates the full mobile
+  dependency tree at moderate severity.
+- Browser export is `browser-session-state` payload v5. Browser restore accepts
+  v2-v5 only after original claims verify; migrations add explicit null
+  recovery bindings and never infer proof. Native payload v2/schema v5 is
+  unchanged. Export remains unencrypted JSON and restore remains
+  matching-runtime/empty-journal only.
+- The canonical beta scope and decisions are in
+  `docs/mobile/PRODUCT_BLUEPRINT.md`; the local H-101 through H-601 drafts are in
+  the [M0 issue-ready backlog](mobile/IOS_ROADMAP.md#m0-issue-ready-backlog).
+
+verified:
+
+- Exact recovery SHA `f66608ec…`: Python typecheck; SQLite 93/93; focused
+  app/session 105/105; boundary 2/2; integrity 131/131; Vitest 1094/1094;
+  focused receipt E2E 12/12; full E2E 164/164.
+- Exact bundle SHA `496a2208…`: committed verifier 34/34; independent invalid
+  corpus 52/52 rejected; Chromium malformed-attribute differential 19/19;
+  focused offline E2E 39/39. Production output is seven JavaScript chunks,
+  963,231 raw bytes total: `connection` 19,121, `domain` 276,344, entry 90,164,
+  `reports` 168,052, SQLite store 169,194, `ui` 230,892, and `web` 9,464.
+  Entry dynamically imports UI; UI statically imports Reports. Total eager
+  bytes remain essentially flat, so this is ownership/headroom evidence, not a
+  startup-performance claim.
+- Exact lock SHA `391d08d2…`: fresh `npm ci`; full and production audits report
+  zero vulnerabilities; typecheck/build/verifier pass; `mobile/package.json`
+  SHA-256 remains
+  `2216d75d58638dfb50efa4e2383e408f204b6a0f63b3d1e26d02fb3c57a9e30e`.
+- Exact ordinary-CI SHA `efd2a3da…`: YAML and actionlint 1.7.12 pass. Checkout
+  is pinned twice to `3d3c42e5aac5ba805825da76410c181273ba90b1`
+  (`v7.0.1`), setup-python to
+  `ece7cb06caefa5fff74198d8649806c4678c61a1` (`v6`), and setup-node to
+  `820762786026740c76f36085b0efc47a31fe5020` (`v7`). The corrected repo-wide
+  scanner finds only the two expected floating references in OpenCode.
+- `.github/workflows/opencode.yml` remains blob
+  `9a652ca4a8ef9f7ee32957d543dcc6b12bf44b7f`, SHA-256
+  `e943363f0407e958a7abac650edc9647d3838ebbf3bd2f4133db45df00a251cf`.
+
+assumptions:
+
+- D1: preserve existing MIT history and public MIT distribution through beta.
+- D2: research $19.99/$29.99/$39.99 one-time Core cells with $29.99 primary;
+  configure no commerce.
+- D3: target 25 prospects and 20 activated phone-first stock/ETF traders;
+  recruiting channels and actual rights-cleared exports remain open.
+- D4: hold native, account, device, identity, support, privacy, signing, and
+  release prerequisites before M1.
+- D5: retain OpenCode byte-for-byte, skip C3, and claim neither OpenCode
+  remediation nor complete supply-chain closure.
+
+open:
+
+- The final combined local gate is rerun from the containing documentation
+  commit; the shared Codex handoff records its exact HEAD and observed counts.
+- No push, PR, hosted CI, GitHub issue/milestone creation, native/Xcode run,
+  commerce, license change, deployment, TestFlight, App Store, or release has
+  occurred.
+- H-101 through H-601 remain local issue drafts. Native behavior and C3's
+  separately approved OpenCode security model remain held.
+
+## Prior milestone — Evidence-Linked Weekly Review v1
 
 Status: Evidence-Linked Weekly Review v1 locally verified · downstream review
 pending · updated 2026-07-26
 
-## Current handoff
+### Historical handoff
 
 task: Deliver a checksum-pinned Evidence-Linked Weekly Review that connects the
 newest five recorded trading sessions and the immediately prior five to exact

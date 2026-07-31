@@ -1,12 +1,21 @@
 # Hermes Journal local ledger contract
 
-Status: implemented execution + versioned trade/day review + schema-v5 Local Playbook Library + reflection-aware session closeout + receipt/rhythm projections + eleven governed derived reports + trade-browser scope/facets + local restore + journal integrity suite (unsupported-instrument fail-closed, golden fixtures, projection invariants, active-head void/rollback report exclusion, open/partial realized consistency) · 2026-07-26
+Status: implemented execution + versioned trade/day review + schema-v5 Local Playbook Library + reflection-aware session closeout + exact manual/CSV/rollback response-loss recovery + receipt/rhythm projections + eleven governed derived reports + trade-browser scope/facets + local restore + journal integrity suite (unsupported-instrument fail-closed, golden fixtures, projection invariants, active-head void/rollback report exclusion, open/partial realized consistency) · 2026-07-30
 
 The current workspace contains 38 bounded Slice D increments: 32 derived-only
 presentation/projection increments and six write-capable exceptions.
 Reports exposes 13 semantic targets and eleven governed reports.
 Local Playbook Library V1 is a separate Core product increment outside those
 historical counters; the preserved 38/32/6 tally is not reclassified.
+
+M0 closes the browser/Linux recovery gaps without changing schema v5. Manual
+reconciliation now binds the exact prepared revision and command. CSV commit
+reconciliation binds receipt-owned revision, command, ordinal, and receipt-fact
+digest; rollback reconciliation persists the first reason and is idempotent
+after a lost response. Legacy browser payloads gain explicit null bindings only,
+so valid history is never promoted into exact proof. SQLite transaction
+evidence is established against the trusted internal `SqlDatabase` boundary;
+native bridge, process-loss, and device lifecycle behavior remain NOT RUN.
 
 
 This document describes the source-of-truth boundary for the iOS journal. The
@@ -1458,7 +1467,8 @@ The native adapter and archive statements below describe implemented behavior
 covered by Linux repository/codec tests. They are not native Files, SQLCipher,
 or plugin-runtime evidence.
 
-- The file envelope is app-owned `hermes-journal-export` format v1. Native
+- The file envelope is app-owned, unencrypted JSON
+  `hermes-journal-export` format v1. Native
   export reads all app-owned durable tables and the current report input inside one SQLite
   transaction; it never substitutes the lossy current-ledger projection for raw
   source rows, inactive/history facts, immutable review versions, submission
@@ -1470,7 +1480,7 @@ or plugin-runtime evidence.
   deterministic; table-set or column drift fails closed. Live table-SQL hashes
   remain diagnostic, and migration timestamps stay in provenance but outside
   the portable user-state digest. The outer envelope remains v1.
-- Browser development uses `browser-session-state` payload v3. It captures the
+- Browser development uses `browser-session-state` payload v5. It captures the
   complete in-memory store including full playbook history and links, can restore
   only into the browser development runtime, disappears on reload, and is not
   native recovery evidence.
@@ -1507,15 +1517,16 @@ or plugin-runtime evidence.
   fresh transaction. An exact already-restored table set returns
   `already-restored`; different nonempty state is never merged or overwritten.
 - Browser restore verifies a separate immutable candidate before one synchronous
-  state swap. It accepts current payload v3 and legacy payload v2, requires an
+  state swap. It accepts payloads v2 through v5, requires an
   empty session unless exact state is already present, and is not native restore
   evidence.
-- Legacy native v1 and browser v2 archives first verify their original state,
-  governed-report, and summary claims. Only then do they migrate with an empty
-  explicit playbook library and null review-definition links. Hermes never
-  guesses or promotes review-derived names. Browser v1 and pre-v4 native table
-  sets remain unsupported.
-- Current native v2/schema-v5 and browser-v3 restore preserve exact definition/
+- Legacy native v1 and browser v2-v4 archives first verify their original state,
+  governed-report, and summary claims. Only then do browser migrations add an
+  empty explicit playbook library, null review-definition links, and explicit
+  null manual/rollback/CSV recovery bindings. Hermes never guesses or promotes
+  review-derived names or infers exact recovery proof. Browser v1 and pre-v4
+  native table sets remain unsupported.
+- Current native v2/schema-v5 and browser-v5 restore preserve exact definition/
   version/rule/head/submission/link history. Continued immutable writes succeed,
   and re-export reproduces exact portable state/report digests and summary.
   On-device v4→v5 retained-data/interruption proof remains a Mac/iPhone gate.
@@ -1602,8 +1613,9 @@ explicit review application with ad hoc null links. Schema-v5 SQL.js tests pass
 15/15 with checksum
 `52ab663289a86a97bab754ccacf58b9f111fa87a55c166162d343fb0ae115e52`
 and the five-table trigger contract. Focused browser-session lifecycle/review/
-restore tests pass 28/28, including legacy payload-v2 migration, current payload-
-v3 exact history restore, continued writes, tamper rejection, and re-export.
+restore tests pass 28/28, including legacy payload-v2 migration, then-current
+payload-v3 exact history restore, continued writes, tamper rejection, and
+re-export.
 The production Chromium playbook journey passes 1/1 at 320×568 with create,
 edit, archive, restore, explicit Apply, historical review snapshot after rename,
 demo privacy isolation, and zero external requests. TypeScript passes on the

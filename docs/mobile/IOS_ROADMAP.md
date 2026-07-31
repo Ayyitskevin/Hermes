@@ -1,6 +1,6 @@
 # Hermes Journal iOS product roadmap
 
-Status: active delivery roadmap · updated 2026-07-26
+Status: active delivery roadmap · M0 beta scope frozen 2026-07-30
 
 The authoritative product, audience, stack, pricing, and validation decisions
 live in [the product blueprint](PRODUCT_BLUEPRINT.md). This document tracks the
@@ -21,10 +21,11 @@ Working product promise:
 > A private trade journal that shows what is working—without a required
 > subscription.
 
-Proposed commercial hypothesis (requires explicit owner approval):
+Commercial research record (requires explicit owner approval before use):
 
 - iPhone first, Android after iOS behavior and data contracts stabilize.
-- $9.99 upfront App Store price hypothesis; do not configure or promise it yet.
+- Research $19.99, $29.99, and $39.99 upfront price cells, with $29.99 as the
+  primary hypothesis. Do not configure or promise any price yet.
 - No Core subscription and no second lifetime-unlock purchase.
 - Core journal records and reports work without an account or network service.
 - The app never places or modifies a brokerage order.
@@ -38,12 +39,51 @@ must be cleared before the App Store record is created. Apple does not allow the
 bundle ID to change after a build has been uploaded, so no build may be uploaded
 under the provisional identifier until that gate is cleared.
 
+## M0 gate record
+
+M0 freezes a Linux/production-Chromium candidate with manual stock/ETF fills,
+generic stock-only CSV, exact import and rollback reconciliation, trade/day
+reviews, versioned playbooks, deterministic reports, unencrypted JSON export,
+and matching-runtime empty-journal restore. It is not a native, TestFlight, App
+Store, or production-readiness claim.
+
+Recorded owner decisions:
+
+- D1: preserve public MIT distribution through beta.
+- D2: research $19.99/$29.99/$39.99 one-time Core cells with $29.99 primary;
+  configure no commerce.
+- D3: target 25 prospects and 20 activated phone-first stock/ETF traders;
+  recruiting channels and actual rights-cleared broker exports remain open.
+- D4: hold native, account, device, identity, support, privacy, signing, and
+  release prerequisites before M1.
+- D5: retain the OpenCode workflow byte-for-byte for a separate approved
+  security design, skip C3, and claim no full supply-chain closure.
+
+### M0 issue-ready backlog
+
+These are local drafts only. Creating milestones or issues is an external write
+that still requires owner approval.
+
+| ID | Milestone | Title | Depends on | Required evidence |
+|---|---|---|---|---|
+| H-101 | M1 | Prove CocoaPods/Xcode candidate at exact SHA | D4 and M0 | Lock/workspace plus Xcode 26+ build/test |
+| H-102 | M1 | Prove SQLCipher, Keychain, migration, and lifecycle | H-101 | Simulator and physical-device matrix |
+| H-103 | M1 | Prove native Files export/restore and network surface | H-101 | Archive digest equality plus network/console inspection |
+| H-201 | M2 | Design and implement verified Delete All Data | Human destructive-design approval | Database/Keychain/file cleanup receipt and interruption tests |
+| H-202 | M2 | Complete backup/restore/continued-write ownership | H-102 and H-103 | Full archive parity and post-restore write |
+| H-203 | M2 | Bound screenshot attachment lifecycle | H-202 | Quota/type/orphan/export/restore/delete evidence |
+| H-301 | M3 | Recruit target cohort and select broker fixtures | D3 | Rights-cleared fixtures and named testers |
+| H-302 | M3 | Ship Files/Share activation and first review | H-301 | 4/5 task success and timing gates |
+| H-401 | M4 | Add Weekly Review readiness and local beta receipt | M3 cohort | Privacy-negative tests and reproducible denominators |
+| H-501 | M5 | Build privacy/legal/support/TestFlight package | D1, D2, D4, and M1-M4 | Privacy report, archive, metadata, and runbook |
+| H-601 | M6 | Decide paid release | All prior gates | Retention, demand, integrity, economics, and human approval |
+
 ## Opportunity and honest rating
 
 - **7/10** micro-product potential as a polished, privacy-oriented alternative
   to the core import → journal → review workflow.
 - **4/10** if marketed as literal parity with every hosted TradeZella service
-  at the proposed $9.99 price; real-time integrations, licensed data, hosted
+  at any one-time research price; real-time integrations, licensed data, hosted
   sync, and recurring AI
   have continuing costs.
 - **5/10 current readiness**: the execution ledger, generic CSV loop, manual
@@ -77,9 +117,9 @@ mobile review, user-owned data, reliable import, and trustworthy analytics must
 carry the value. Public TradeZella pricing surfaces have conflicted; reverify
 before external comparative positioning.
 
-At the proposed $9.99 hypothesis, approximate developer proceeds are $6.99
-under Apple's standard 30%
-commission or $8.49 at 15%, before taxes, refunds, and operating costs. The
+The $19.99/$29.99/$39.99 cells must be modeled at both Apple's standard and
+eligible reduced commission before taxes, refunds, support, and operating
+costs. No cell is configured or approved. The
 [Apple Developer Program](https://developer.apple.com/programs/whats-included/)
 also has an annual membership cost. Recheck commission eligibility and
 [App Store pricing](https://developer.apple.com/help/app-store-connect/manage-app-pricing/set-a-price)
@@ -89,7 +129,7 @@ before launch; maintenance and support still need a unit-economics gate.
 
 | Layer | Hermes Journal commitment |
 |---|---|
-| Proposed one-time paid Core | Local accounts; stock/ETF executions and partial exits; quantity, price, fees, commissions, currency P&L; versioned percent/risk bases before percent return or R is shown; manual entry; generic stock CSV import with preview/deduplication/rollback; trades and calendar; daily/trade notes and screenshots; setup/mistake/emotion tags; playbooks and rules; filters; core performance reports; versioned export/restore/delete-all-data; position sizing |
+| Proposed one-time paid Core | Stock/ETF execution journal; manual entry; generic stock CSV preview/deduplication/rollback; trades/calendar; daily/trade reviews; tags/playbooks; deterministic reports; unencrypted JSON export; empty-journal matching-runtime restore; position sizing. Attachments, arbitrary restore, and verified deletion are held. |
 | Local post-launch depth | Prioritized broker CSV parser packs; options/futures contracts; MAE/MFE and exit efficiency when data supports them; journal templates; richer comparison reports; PDF/share summaries; user-supplied price-file analysis; optional local or bring-your-own-key assistance |
 | Not included without a new approved model | Developer-funded real-time sync across hundreds of brokers; hosted multi-device storage; licensed tick/Level II history; turnkey cloud replay/backtesting; recurring AI credits; mentor communities; prop-firm monitoring; high-touch managed support |
 
@@ -294,16 +334,18 @@ observed plugin/device behavior:
 - Slice C-B user-owned data v1 keeps the outer `hermes-journal-export` envelope
   at v1. Current native export is `sqlite-table-set` payload v2 for schema v5
   with 40 tables and 314 ordered columns; current browser development export is
-  `browser-session-state` payload v3. Both include complete playbook definition/
+  `browser-session-state` payload v5. Both include complete playbook definition/
   version/rule/head/submission/link history. Trial restore and commit recompute
   table, state, governed-report, summary, foreign-key, and `quick_check`
   evidence, reject different nonempty state, and reconcile an exact already-
   restored retry.
-- Restore also accepts prior schema-v4 native payload v1 and browser payload v2,
-  but only after verifying their original state, report, and summary claims.
-  Migration creates an empty explicit library and null review-definition links;
-  it never promotes legacy text. Current v2/schema-v5 and browser-v3 round trips
-  preserve full history, continued immutable writes, and exact re-export.
+- Restore also accepts prior schema-v4 native payload v1 and browser payloads
+  v2 through v4, but only after verifying their original state, report, and
+  summary claims. Browser migrations add an empty explicit library, null
+  review-definition links, and explicit null recovery bindings; they never
+  promote legacy text or infer recovery proof. Current native v2/schema-v5 and
+  browser-v5 round trips preserve full history, continued immutable writes, and
+  exact re-export.
 - Browser development remains non-native evidence. The local UI is absent in
   demo, blocks nonempty journals, requires verified preview and confirmation,
   rejects `File.size` above 64 MiB before reading, and enforces an independent
@@ -973,7 +1015,8 @@ exports and deletes correctly, and failures remain visible and recoverable.
 - Publish support/privacy URLs and complete privacy nutrition labels, age rating,
   category, screenshots, description, keywords, review notes, and disclaimer.
 - After explicit owner approval, configure the selected paid-app tier under the
-  Paid Apps Agreement. The current $9.99 figure is only a hypothesis; do not
+  Paid Apps Agreement. Select from the $19.99/$29.99/$39.99 research cells only
+  after evidence and human approval; $29.99 is primary, not configured. Do not
   create a subscription or in-app lifetime unlock.
 - Distribute through TestFlight before human-reviewed submission.
 
@@ -1055,9 +1098,10 @@ adds one governed, checksum-pinned 5-plus-5 recorded-session workflow report
 without adding durable state or a financial definition. P&L delta and other
 financial comparisons remain deferred pending an explicitly approved contract.
 
-The native archive payload is v2 and the browser payload is v3. Legacy native
-v1/schema v4 and browser v2 restore only after original state/report/summary
-verification, then migrate with an empty library and null links. Current restore
+The native archive payload is v2 and the browser payload is v5. Legacy native
+v1/schema v4 and browser v2-v4 restore only after original
+state/report/summary verification, then migrate with explicit null recovery
+bindings rather than inferred proof. Current restore
 preserves full history, continued writes, and exact re-export. Explicit Apply
 stores the selected revision; ad hoc text stays null-linked and legacy names are
 never guessed. User-authored reflection templates remain open.

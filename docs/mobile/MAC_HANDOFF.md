@@ -5,6 +5,16 @@ physical-device verification, archives, TestFlight, and App Store upload are not
 Run this handoff on a Mac with Node 22.12+ and the current App Store-required
 Xcode installed.
 
+The M0 Linux candidate adds exact manual/CSV/rollback response-loss recovery,
+a 300,000-byte per-chunk bundle contract, zero-vulnerability lockfile, and
+immutable pins in the ordinary CI workflow. Browser export is now
+`browser-session-state` v5 and browser restore accepts v2-v5 with explicit-null
+legacy recovery migrations. Native archive payload v2/schema v5 is unchanged.
+All CocoaPods, Xcode, Simulator, physical-iPhone, SQLCipher/Keychain, Files,
+network-surface, lifecycle, accessibility, signing, TestFlight, and App Store
+rows remain NOT RUN. Use the exact candidate recorded in `docs/HANDOFF.md`;
+none of these Linux facts strengthens a native claim.
+
 The current source contains 38 bounded Slice D increments: 32 derived-only and
 six write-capable exceptions. Reports exposes 13 semantic targets and
 eleven governed reports. These source counts do not strengthen any native claim.
@@ -617,13 +627,14 @@ and an App Store disclosure.
 - Cancel preview and confirm the prepared approval is invalidated and focus
   returns to the file chooser. Change the file during an asynchronous preview
   and confirm stale results never enable restore.
-- Separately restore a valid legacy schema-v4 native payload v1 and a valid
-  legacy browser payload v2 in their respective runtimes. Before migration, each
+- Separately restore a valid legacy schema-v4 native payload v1 and valid
+  browser payloads v2, v3, and v4 in their respective runtimes. Before migration, each
   must satisfy its original state/report/summary claims; afterward the explicit
-  playbook library must be empty and every review-definition link null. No
-  legacy review name may become a definition. Continue one write and confirm the
-  current re-export is native v2 or browser v3 as appropriate.
-- Try a browser payload v3 in the native adapter, browser v1, pre-v4 native,
+  playbook library/review-definition/recovery additions must be explicit nulls,
+  never inferred proof. No legacy review name may become a definition. Continue
+  one write and confirm the current re-export is native v2 or browser v5 as
+  appropriate.
+- Try a browser payload v5 in the native adapter, browser v1, pre-v4 native,
   wrong payload version, changed table/column shape, noncanonical/out-of-range
   integer, row/table/state/report/summary tamper, and an attachment-bearing
   fixture. Every incompatible or tampered case must fail visibly without
@@ -1014,8 +1025,9 @@ PASS, FAIL, NOT RUN, or BLOCKED; a blank row is not a pass.
 2. Complete banking and tax setup.
 3. Clear the final product name, bundle identifier, trademark risk, and domain.
 4. Only after explicit owner approval, create the app record and set the
-   approved upfront tier. The current $9.99 figure is an unapproved hypothesis.
-   Do not add a subscription or an in-app lifetime unlock.
+   approved upfront tier. The $19.99/$29.99/$39.99 cells are research only,
+   with $29.99 primary and no configured price. Do not add a subscription or an
+   in-app lifetime unlock.
 5. Add support/privacy URLs, an in-app privacy link, privacy nutrition labels,
    age rating, category, screenshots, description, keywords, and review notes.
 6. Verify the archive and every bundled SDK before claiming `Data Not Collected`.

@@ -1,6 +1,7 @@
 # Hermes Journal product and technical blueprint
 
-Status: authoritative mobile product blueprint · 2026-07-25
+Status: authoritative mobile product blueprint · M0 beta scope frozen
+2026-07-30
 
 ## Executive decision
 
@@ -28,6 +29,38 @@ backend before those gates. The existing immutable execution ledger, exact FIFO
 normalizer, CSV provenance, rollback model, encrypted-native-store design and
 adapter, and test fixtures are Hermes's strongest assets. A rewrite would delay
 validation while discarding verified correctness.
+
+## M0 beta decision record
+
+M0 is a Linux/production-Chromium candidate, not a native or release candidate.
+Its frozen beta scope includes manual stock/ETF fills, generic stock-only CSV,
+reconciled import and rollback receipts, trade/day reviews, versioned
+playbooks, deterministic evidence reports, unencrypted JSON export, and
+empty-journal matching-runtime restore.
+
+The following remain held: broker-specific packs and additional assets;
+attachments/screenshots; arbitrary or nonempty restore; verified Delete All
+Data; hosted sync, market data, AI, subscriptions, and App Store release;
+native SQLCipher/Keychain/Files/lifecycle/accessibility evidence; and final
+account, device, identity, support, and privacy resources. Configured native
+adapters and Linux source/codec tests are not native runtime evidence.
+
+Owner decisions recorded for M0:
+
+- Preserve existing MIT history and public MIT distribution through beta.
+- Research one-time Core at $19.99, $29.99, and $39.99, with $29.99 primary.
+  No commerce, App Store price, subscription, or lifetime unlock is configured.
+- Recruit 25 prospects and target 20 activated phone-first stock/ETF traders.
+  Recruiting channels and actual rights-cleared broker exports remain open.
+- Keep all native/account/device/identity/support/privacy prerequisites held
+  before M1.
+- Retain `.github/workflows/opencode.yml` byte-for-byte and defer its security
+  model to a separately approved design. M0 therefore makes no OpenCode or full
+  supply-chain-closure claim.
+
+The issue-ready H-101 through H-601 backlog and milestone dependencies live in
+[the iOS roadmap](IOS_ROADMAP.md#m0-issue-ready-backlog). Creating GitHub issues
+or milestones remains a separate external write requiring owner approval.
 
 ## Product position
 
@@ -82,7 +115,8 @@ Core jobs:
 4. See one useful, explainable pattern and drill into the trades behind it.
 5. Keep a review habit without rewarding overtrading, profit screenshots, or
    gambling-like engagement.
-6. Export, restore, or delete all journal data without asking Hermes for access.
+6. Export unencrypted JSON and restore it into an empty matching runtime
+   without asking Hermes for access. Verified deletion remains a later gate.
 
 ## Differentiation principles
 
@@ -114,10 +148,11 @@ device.
 ### 5. Price clarity
 
 The proposed launch model remains a one-time paid Core with no second unlock and
-no subscription required for local features. **$9.99 is an unapproved validation
-hypothesis**, not a public promise or permission to configure App Store pricing
-or fund recurring services. Exact pricing requires explicit owner approval after
-unit-economics and willingness-to-pay evidence.
+no subscription required for local features. M0 researches **$19.99, $29.99,
+and $39.99**, with **$29.99 primary**. These are research cells, not a public
+promise or permission to configure App Store pricing or fund recurring
+services. Exact pricing requires explicit owner approval after unit-economics
+and willingness-to-pay evidence.
 
 An optional Connect plan may be tested later around **$5.99/month or $49/year**
 only if it pays for hosted backup/sync, read-only broker aggregation, and its
@@ -134,8 +169,8 @@ pricing also requires explicit owner approval.
 | Exact fills, fees, partial exits, long/short | Exact fills; fees representable in declared currency minor units; stock/ETF contracts | Options/futures/forex/crypto contracts | Provider reconciliation |
 | Notes, setup/mistake/emotion tags, playbooks | Versioned reviews plus stable-ID Local Playbook Library | User-authored reflection templates and richer review queues | Private mentor comments |
 | Core reports and drill-down | Currency metrics; percent/R only after versioned bases | Deeper comparisons and local insight feed | Cross-device aggregates |
-| Screenshots/attachments | Yes, bounded on device | Share cards and PDF summary | Encrypted private backup |
-| Export, restore, Delete All Data | Yes | Additional interoperable formats | Account-level export/deletion |
+| Screenshots/attachments | Held for a later governed slice | Bounded local lifecycle, share cards, and PDF summary | Encrypted private backup only after a separate model |
+| Export, restore, Delete All Data | Unencrypted JSON export plus empty-journal matching-runtime restore; deletion held | Additional interoperable formats and verified Delete All Data | Account-level export/deletion |
 | Account or network requirement | No | No | Yes, only for Connect |
 | Trade execution/custody | Never | Never | Never |
 | Real-time market data/replay/backtest | No | User-supplied files only | Separate rights and economics gate |
@@ -200,7 +235,7 @@ never expose an order-placement method.
 
 Read-only broker aggregation has recurring cost. SnapTrade currently advertises
 daily read-only data around $1 per connected user/month, so it cannot be bundled
-into the proposed $9.99 one-time Core hypothesis. No provider is selected until
+into any one-time Core research cell. No provider is selected until
 coverage, data rights, retention, deletion, security, support, and unit
 economics pass review.
 
@@ -289,11 +324,12 @@ never appear without their inspectable, versioned denominator.
 
 ### Slice C — user-owned data
 
-- Versioned export manifest covering every currently stored field and a
-  versioned attachment catalog.
-- Previewed, atomic restore with compatibility and corruption checks.
-- Delete All Data with confirmation, attachment cleanup, Keychain/database
-  behavior, and a verification receipt.
+- Delivered: versioned unencrypted JSON export covering current stored fields
+  and a deliberately empty attachment catalog.
+- Delivered on Linux/browser contracts: previewed, matching-runtime,
+  empty-journal restore with compatibility and corruption checks.
+- Held: arbitrary/nonempty restore, attachment round-trip, native Files and
+  lifecycle acceptance, and verified Delete All Data.
 
 Slice C-B adds local-only, previewed restore for current
 `hermes-journal-export` v1 files. The native adapter, covered by Linux
@@ -310,17 +346,18 @@ rolls back deliberately. Commit reparses and rederives the archive, atomically
 rechecks that the destination is empty, verifies inside the transaction and
 after commit, and reconciles an exact already-restored retry. Different
 nonempty state is never merged or overwritten. Browser development exports
-`browser-session-state` payload v3, validates a separate candidate before one
+`browser-session-state` payload v5, validates a separate candidate before one
 atomic swap, and is not native recovery evidence.
 
-Compatibility is explicit rather than inferred. Restore also accepts the prior
-schema-v4 native payload v1 and browser payload v2 only after verifying each
-archive's original state, governed-report, and summary claims. Migration then
-adds an empty explicit library and null review-definition links; legacy review
-text is never guessed into durable identity. Current native v2/schema v5 and
-browser v3 round trips preserve exact library history and links, allow continued
-immutable writing, and reproduce the same portable state/report digests and
-summary on re-export.
+Compatibility is explicit rather than inferred. Restore accepts the prior
+schema-v4 native payload v1 and browser payloads v2 through v4 only after
+verifying each archive's original state, governed-report, and summary claims.
+The browser v2→v3 migration adds an empty explicit library and null
+review-definition links; v3→v4 and v4→v5 add explicit null recovery bindings.
+No recovery proof is inferred from display, execution, source, or normalized
+row fields. Current native v2/schema v5 and browser v5 round trips preserve
+exact library history and links, allow continued immutable writing, and
+reproduce the same portable state/report digests and summary on re-export.
 
 The UI rejects `File.size` above 64 MiB before reading text; the parser
 independently enforces 67,108,864 UTF-8 bytes. A current file is restorable but
@@ -1504,8 +1541,10 @@ least one execution, and saved a first review.
 
 Prelaunch TestFlight gates:
 
-- At least 20 representative phone-first stock/ETF traders complete onboarding,
-  one import/manual-entry session, and one saved review.
+- Recruit 25 representative phone-first stock/ETF prospects and have at least
+  20 complete onboarding, one import/manual-entry session, and one saved review.
+  Recruiting channels and actual rights-cleared broker exports remain open
+  until named testers and fixtures are recorded.
 - At least 80% of tester-confirmed successful imports reconcile with broker
   execution count and cash P&L; denominator is testers who completed a CSV
   import and submitted the reconciliation prompt, excluding manual-only users.
@@ -1563,7 +1602,7 @@ Connect discovery gates:
 
 | Risk | Control |
 |---|---|
-| Proposed $9.99 price cannot fund maintenance | Treat it as an unapproved measured hypothesis; do not include recurring-cost features |
+| One-time price cannot fund maintenance | Measure the $19.99/$29.99/$39.99 research cells; do not include recurring-cost features |
 | “Direct competitor” becomes a parity trap | Compete on the mobile review loop and trust; keep explicit non-goals |
 | WebView UI stops feeling native | Use native affordances and measure; platform rewrite requires a proven blocker |
 | Startup failure strands or silently replaces the journal | Semantic pre-JavaScript status; fail-closed teardown; one full-document retry only after confirmed close; never fall back or reset |
@@ -1644,11 +1683,12 @@ P&L comparison remains deferred pending a separately governed and approved
 financial definition.
 
 The outer archive envelope remains v1 while native `sqlite-table-set` payload
-v2 carries schema v5 and browser `browser-session-state` payload v3 carries the
-development state. Legacy native payload v1/schema v4 and browser payload v2
-restore only after their original state/report/summary claims verify; migration
-creates an empty library and null links. Current round trips preserve full
-history, continued writes, and exact re-export. Final integration counts and
+v2 carries schema v5 and browser `browser-session-state` payload v5 carries the
+development state. Legacy native payload v1/schema v4 and browser payloads
+v2-v4 restore only after their original state/report/summary claims verify;
+migrations add explicit nulls rather than inferred recovery evidence. Current
+round trips preserve full history, continued writes, and exact re-export. Final
+integration counts and
 publication state belong in the active `docs/HANDOFF.md`; this
 blueprint does not duplicate unfinalized evidence. Recovery Continuity adds
 browser composition and stale-selection evidence across existing C-B/Daily

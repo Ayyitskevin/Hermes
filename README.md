@@ -2,8 +2,9 @@
 
 Hermes Journal is an iPhone-first trading journal for traders who want serious
 review and analytics without another required subscription. The proposed
-commercial model is a one-time paid Core, with **$9.99 as an unapproved launch
-price hypothesis**, followed by Android parity after the iOS product is stable.
+commercial model is a one-time paid Core. M0 records **$19.99, $29.99, and
+$39.99 as research cells, with $29.99 as the primary hypothesis**; no price or
+commerce is configured. Android remains later than a stable iOS product.
 A separately priced hosted Connect service is only a future, evidence-gated
 option; the local Core must remain complete without it. Pricing and every App
 Store action require explicit owner approval.
@@ -17,6 +18,27 @@ TradeZella is a capability benchmark, not a design template. Hermes Journal
 uses an original interface, product identity, copy, and implementation. It is
 not affiliated with, endorsed by, or sponsored by TradeZella.
 
+## M0 beta scope freeze
+
+The Linux/Chromium M0 candidate includes manual stock/ETF fills, generic
+stock-only CSV, reconciled import and rollback receipts, trade/day reviews,
+versioned playbooks, deterministic evidence reports, unencrypted JSON export,
+and empty-journal matching-runtime restore. It does not yet include attachments
+or screenshots, arbitrary/nonempty restore, verified Delete All Data, broker
+packs, hosted sync, market data, AI, subscriptions, or App Store release.
+
+M0 preserves the repository's MIT license through beta. The target cohort is
+25 prospects and 20 activated phone-first stock/ETF traders; recruiting
+channels and rights-cleared broker exports remain open. Native SQLCipher,
+Keychain, Files/share, lifecycle, accessibility, account/device/identity,
+support/privacy, signing, TestFlight, and App Store evidence are held for later
+human-gated milestones. `.github/workflows/opencode.yml` is deliberately
+retained byte-for-byte, so M0 does not claim OpenCode remediation or complete
+supply-chain closure.
+The local issue drafts are indexed in the
+[M0 issue-ready backlog](docs/mobile/IOS_ROADMAP.md#m0-issue-ready-backlog);
+creating GitHub issues or milestones remains separately approval-gated.
+
 ## Product direction
 
 The mobile product is a general-purpose journal, not the original single-trader
@@ -25,7 +47,7 @@ risk cockpit. Its primary workflow is:
 ```text
 manual entry or broker CSV
   → normalized trades and executions
-  → notes, tags, screenshots, and playbooks
+  → notes, tags, and playbooks
   → dashboard, calendar, and performance reports
   → user-controlled export or empty-journal restore
 ```
@@ -41,11 +63,16 @@ subscription or second lifetime-unlock purchase. The proposed Core scope is:
 
 - Manual trade entry and generic broker CSV import.
 - Accounts, executions, partial exits, fees, and currency-separated P&L.
-- Searchable trades, calendar, daily/trade notes, tags, screenshots, and playbooks.
+- Searchable trades, calendar, daily/trade notes, tags, and playbooks.
 - Win rate, profit factor, drawdown, streak, setup, mistake, emotion, and tag
   reports.
-- On-device storage plus versioned export, restore, and delete-all-data controls.
+- On-device storage plus versioned unencrypted JSON export and empty-journal
+  matching-runtime restore.
 - Deterministic planning tools that do not require a hosted service.
+
+Attachments/screenshots, arbitrary restore, and verified Delete All Data remain
+held until their lifecycle, archive, and destructive-action contracts pass
+later gates.
 
 Unlimited hosted sync, licensed market history, real-time broker infrastructure,
 and recurring AI credits are not promised inside the flat price. Those require
@@ -533,10 +560,11 @@ submission-ready product:
   `hermes-journal-export` v1 files. The native adapter, covered by Linux
   repository/codec tests, exports `sqlite-table-set` payload v2 for schema v5
   and also accepts the prior schema-v4 native payload v1. The browser development
-  runtime exports `browser-session-state` payload v3 and also accepts prior
-  browser payload v2. Each legacy decoder verifies the original state, report,
-  and summary before migrating to an empty explicit playbook library with null
-  review-definition links. Current native v2/schema-v5 and browser-v3 restores
+  runtime exports `browser-session-state` payload v5 and accepts browser
+  payloads v2 through v5. Each prior-version decoder verifies the original
+  state, report, and summary before applying explicit-null migrations; it never
+  infers recovery evidence from display or execution fields. Current native
+  v2/schema-v5 and browser-v5 restores
   preserve full definition/version/rule/head/submission/link history; re-export
   reproduces exact portable state/report digests and summaries. Browser evidence is not native
   recovery evidence. Restore never merges or overwrites an existing journal and
@@ -773,11 +801,12 @@ response-loss recovery, low-storage, and near-limit memory behavior still
 require the Mac/device gate. Slice C-B restores a current-schema archive on its
 matching runtime, but that file is not a complete native backup: attachment
 catalog v1 is empty, archives containing attachments are rejected, and native
-lifecycle behavior remains unverified. The current build restores the prior
-browser payload v2 and prior schema-v4 native payload v1 only after verifying
-their original digest/report/summary claims, then migrates them without
-guessing legacy playbooks into the explicit library. Attachments, Delete All
-Data, saved scope presets, persistent/report scoping, fuller account and
+lifecycle behavior remains unverified. The current build restores browser
+payloads v2 through v4 and prior schema-v4 native payload v1 only after
+verifying their original digest/report/summary claims, then applies
+explicit-null migrations without guessing legacy playbooks or recovery
+evidence. Attachments, Delete All Data, saved scope presets,
+persistent/report scoping, fuller account and
 vocabulary management, user-authored reflection templates, human-gated
 generic-CSV asset-class semantics, and the remaining report families remain
 Phase 1 work. Native v4→v5 retained-data/interruption migration, playbook
@@ -871,6 +900,8 @@ responsible for verifying their records.
 
 MIT — see [LICENSE](LICENSE). Vendored Archivo and B612 Mono fonts use the SIL
 Open Font License; their license texts are in `web/fonts/`.
+M0 preserves the existing MIT history and public MIT distribution through beta;
+any later licensing change requires a separate legal and owner decision.
 
 ## Disclaimer
 
