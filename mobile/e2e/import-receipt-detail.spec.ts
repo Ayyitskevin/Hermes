@@ -222,12 +222,17 @@ test("receipt reconciliation distinguishes accepted, existing, skipped, and writ
     };
     try {
       (element as HTMLButtonElement).click();
-      const row = element.closest<HTMLElement>("[data-import-receipt]");
+      // The lock is applied by a synchronous rerender before the first store
+      // call, so inspect the live row rather than the detached button.
+      const rows = [...document.querySelectorAll<HTMLElement>("[data-import-receipt]")];
+      const liveRow = rows.find((candidate) => candidate.textContent?.includes("second.csv"));
       return {
         prompt,
-        reviewDisabled: row
+        reviewDisabled: liveRow
           ?.querySelector<HTMLButtonElement>("button[data-review-import-receipt]")?.disabled ?? false,
-        rollbackDisabled: (element as HTMLButtonElement).disabled,
+        rollbackDisabled: liveRow
+          ?.querySelector<HTMLButtonElement>("button[data-rollback-receipt]")?.disabled ?? false,
+        detachedRollbackDisabled: (element as HTMLButtonElement).disabled,
       };
     } finally {
       window.confirm = originalConfirm;
@@ -588,4 +593,476 @@ test("a proven CSV commit retries only its receipt refresh", async ({ page }) =>
   ))).toBe("0");
   expect(await page.evaluate(() => JSON.stringify(window.localStorage))).toBe(storageBeforeCommit);
   expect(externalRequests).toEqual([]);
+});
+
+test("lost first rollback response reconciles through the exact retry", async ({ page }) => {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  await page.goto("/");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await chooseCsv(page, "lost-response.csv", [
+    "aapl-in,AAPL,BTO,1,100,0,USD,2026-07-09T14:30:00Z",
+  ]);
+  await previewAndImport(page, 1);
+
+  const privateDetail = "/private/journals/kevin.db injected rollback response loss";
+  await page.evaluate((detail) => {
+    const originalFreeze = Object.freeze;
+    Object.freeze = ((value: unknown) => {
+      if (
+        document.documentElement.dataset.failRollback === "1"
+        && value !== null
+        && typeof value === "object"
+        && (value as { outcome?: unknown }).outcome === "rolled-back"
+        && (new Error().stack ?? "").includes("rollbackImport")
+      ) {
+        document.documentElement.dataset.failRollback = "0";
+        throw new Error(detail);
+      }
+      return originalFreeze(value);
+    }) as typeof Object.freeze;
+    window.confirm = () => true;
+  }, privateDetail);
+
+  const receipt = page.locator(".import-history-row").filter({ hasText: "lost-response.csv" });
+  await page.evaluate(() => {
+    document.documentElement.dataset.failRollback = "1";
+  });
+  await receipt.getByRole("button", { name: /^Roll back lost-response\.csv/ }).click();
+
+  // The first response was lost after the commit; the exact retry sees the
+  // terminal receipt and returns already-rolled-back — one bounded effect.
+  await expect(page.locator("#route-announcer")).toHaveText(
+    "Import rolled back. Its immutable receipt remains in history.",
+  );
+  await expect(receipt).toContainText("ROLLED BACK");
+  await expect(receipt.locator("button[data-rollback-receipt]")).toHaveCount(0);
+  await expect(page.locator(".import-history-row")).toHaveCount(1);
+  await expect(page.locator("body")).not.toContainText(privateDetail);
+});
+
+test("unresolved rollback stays locked to the exact receipt until status proof", async ({ page }) => {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  await page.goto("/");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await chooseCsv(page, "uncertain.csv", [
+    "aapl-in,AAPL,BTO,1,100,0,USD,2026-07-09T14:30:00Z",
+  ]);
+  await previewAndImport(page, 1);
+
+  const privateDetail = "/private/journals/kevin.db injected rollback status loss";
+  await page.evaluate((detail) => {
+    const originalFreeze = Object.freeze;
+    Object.freeze = ((value: unknown) => {
+      if (
+        document.documentElement.dataset.failRollback === "1"
+        && value !== null
+        && typeof value === "object"
+      ) {
+        const stack = new Error().stack ?? "";
+        const outcome = (value as { outcome?: unknown }).outcome;
+        const state = (value as { state?: unknown }).state;
+        if (
+          (outcome === "rolled-back" || outcome === "already-rolled-back")
+          && stack.includes("rollbackImport")
+        ) {
+          throw new Error(detail);
+        }
+        if (
+          (state === "active" || state === "rolled-back")
+          && stack.includes("loadImportRollbackEvidence")
+        ) {
+          throw new Error(detail);
+        }
+      }
+      return originalFreeze(value);
+    }) as typeof Object.freeze;
+    document.documentElement.dataset.confirmCalls = "0";
+    window.confirm = () => {
+      document.documentElement.dataset.confirmCalls = String(
+        Number(document.documentElement.dataset.confirmCalls) + 1,
+      );
+      return true;
+    };
+    document.documentElement.dataset.failRollback = "1";
+  }, privateDetail);
+
+  const receipt = page.locator(".import-history-row").filter({ hasText: "uncertain.csv" });
+  await receipt.getByRole("button", { name: /^Roll back uncertain\.csv/ }).click();
+
+  // Unresolved: the exact receipt exposes only the bounded status action.
+  const statusButton = receipt.getByRole("button", { name: /^Check rollback status/ });
+  await expect(statusButton).toBeVisible();
+  await expect(receipt.locator("button[data-review-import-receipt]")).toBeDisabled();
+  await expect(page.locator("#route-announcer")).toHaveText(
+    "Hermes could not confirm whether this import was rolled back."
+      + " Do not roll it back again; check the status of this exact receipt.",
+  );
+  await expect(receipt).not.toContainText(privateDetail);
+  expect(await page.evaluate(() => document.documentElement.dataset.confirmCalls)).toBe("1");
+
+  // Route away/back keeps the recovery-only state on the exact receipt.
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await expect(statusButton).toBeVisible();
+  await expect(receipt.locator("button[data-review-import-receipt]")).toBeDisabled();
+  await expect(receipt).not.toContainText("ROLLED BACK");
+
+  // A programmatic double activation stays one bounded operation and never
+  // reconfirms or creates a fresh rollback.
+  await page.evaluate(() => {
+    document.documentElement.dataset.failRollback = "0";
+  });
+  await statusButton.evaluate((element) => {
+    (element as HTMLButtonElement).click();
+    document.querySelector<HTMLButtonElement>("button[data-rollback-receipt]")?.click();
+  });
+  await expect(page.locator("#route-announcer")).toHaveText(
+    "Import rolled back. Its immutable receipt remains in history.",
+  );
+  await expect(receipt).toContainText("ROLLED BACK");
+  await expect(receipt.locator("button[data-rollback-receipt]")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.dataset.confirmCalls)).toBe("1");
+});
+
+test("a failed rollback lock render is a known non-start and an ordinary retry works", async ({ page }) => {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  const alerts: string[] = [];
+  page.on("dialog", (dialog) => {
+    alerts.push(dialog.message());
+    void dialog.accept();
+  });
+  await page.goto("/");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await chooseCsv(page, "lock-failure.csv", [
+    "aapl-in,AAPL,BTO,1,100,0,USD,2026-07-09T14:30:00Z",
+  ]);
+  await previewAndImport(page, 1);
+
+  const privateDetail = "/private/journals/kevin.db injected rollback lock failure";
+  await page.evaluate((detail) => {
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+    const getter = descriptor?.get;
+    const setter = descriptor?.set;
+    if (descriptor === undefined || getter === undefined || setter === undefined) {
+      throw new Error("Element.innerHTML is not instrumentable.");
+    }
+    Object.defineProperty(Element.prototype, "innerHTML", {
+      configurable: descriptor.configurable,
+      enumerable: descriptor.enumerable,
+      get: getter,
+      set(this: Element, value: string) {
+        if (this.id === "screen") {
+          Object.defineProperty(Element.prototype, "innerHTML", descriptor);
+          throw new Error(detail);
+        }
+        setter.call(this, value);
+      },
+    });
+    window.confirm = () => true;
+  }, privateDetail);
+
+  const receipt = page.locator(".import-history-row").filter({ hasText: "lock-failure.csv" });
+  await receipt.getByRole("button", { name: /^Roll back lock-failure\.csv/ }).click();
+
+  // Known non-start: no store call, no stuck recovery, no private detail.
+  await expect.poll(() => alerts.length).toBe(1);
+  expect(alerts[0]).toBe("The rollback was not started. Nothing was changed.");
+  await expect(receipt).not.toContainText("ROLLED BACK");
+  await expect(receipt.locator("button[data-rollback-receipt]")).toBeEnabled();
+
+  // An ordinary retry still performs the one exact rollback.
+  await receipt.getByRole("button", { name: /^Roll back lock-failure\.csv/ }).click();
+  await expect(page.locator("#route-announcer")).toHaveText(
+    "Import rolled back. Its immutable receipt remains in history.",
+  );
+  await expect(receipt).toContainText("ROLLED BACK");
+  await expect(receipt.locator("button[data-rollback-receipt]")).toHaveCount(0);
+  expect(alerts).toHaveLength(1);
+});
+
+test("a lock-render non-start restores the displaced receipt review guide", async ({ page }) => {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  const alerts: string[] = [];
+  page.on("dialog", (dialog) => {
+    alerts.push(dialog.message());
+    void dialog.accept();
+  });
+  await page.goto("/");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await chooseCsv(page, "guided.csv", [
+    "aapl-in,AAPL,BTO,1,100,0,USD,2026-07-09T14:30:00Z",
+  ]);
+  await previewAndImport(page, 1);
+
+  const receipt = page.locator(".import-history-row").filter({ hasText: "guided.csv" });
+  await receipt.locator(".import-receipt-disclosure summary").click();
+  await receipt.getByRole("button", { name: /^Review trades linked to guided\.csv/ }).click();
+  const guide = page.locator("[data-import-receipt-review-continuation]");
+  await expect(guide).toBeVisible();
+
+  const privateDetail = "/private/journals/kevin.db injected guided rollback lock failure";
+  await page.evaluate((detail) => {
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+    const getter = descriptor?.get;
+    const setter = descriptor?.set;
+    if (descriptor === undefined || getter === undefined || setter === undefined) {
+      throw new Error("Element.innerHTML is not instrumentable.");
+    }
+    Object.defineProperty(Element.prototype, "innerHTML", {
+      configurable: descriptor.configurable,
+      enumerable: descriptor.enumerable,
+      get: getter,
+      set(this: Element, value: string) {
+        if (this.id === "screen") {
+          Object.defineProperty(Element.prototype, "innerHTML", descriptor);
+          throw new Error(detail);
+        }
+        setter.call(this, value);
+      },
+    });
+    window.confirm = () => true;
+  }, privateDetail);
+
+  await receipt.getByRole("button", { name: /^Roll back guided\.csv/ }).click();
+
+  // Known non-start: no store effect, and the displaced exact receipt guide
+  // is restored rather than destroyed.
+  await expect.poll(() => alerts.length).toBe(1);
+  expect(alerts[0]).toBe("The rollback was not started. Nothing was changed.");
+  await expect(guide).toBeVisible();
+  await expect(receipt).not.toContainText("ROLLED BACK");
+  await expect(receipt.locator("button[data-rollback-receipt]")).toBeEnabled();
+
+  // A terminal rollback discards the displaced guide for good.
+  await receipt.getByRole("button", { name: /^Roll back guided\.csv/ }).click();
+  await expect(page.locator("#route-announcer")).toHaveText(
+    "Import rolled back. Its immutable receipt remains in history.",
+  );
+  await expect(receipt).toContainText("ROLLED BACK");
+  await expect(guide).toHaveCount(0);
+  expect(alerts).toHaveLength(1);
+});
+
+test("a detached rollback button cannot reconfirm or roll another receipt", async ({ page }) => {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  await page.goto("/");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await chooseCsv(page, "first.csv", [
+    "aapl-in,AAPL,BTO,1,100,0,USD,2026-07-09T14:30:00Z",
+  ]);
+  await previewAndImport(page, 1);
+  await page.locator("#import-account").fill("Primary brokerage");
+  await chooseCsv(page, "second.csv", [
+    "msft-in,MSFT,BTO,2,200,0,USD,2026-07-09T15:30:00Z",
+  ]);
+  await previewAndImport(page, 1);
+
+  await page.evaluate(() => {
+    document.documentElement.dataset.confirmCalls = "0";
+    window.confirm = () => {
+      document.documentElement.dataset.confirmCalls = String(
+        Number(document.documentElement.dataset.confirmCalls) + 1,
+      );
+      return true;
+    };
+  });
+
+  const first = page.locator(".import-history-row").filter({ hasText: "first.csv" });
+  const second = page.locator(".import-history-row").filter({ hasText: "second.csv" });
+  const detachedSecondButton = await second.locator(
+    "button[data-rollback-receipt]",
+  ).elementHandle();
+  if (detachedSecondButton === null) {
+    throw new Error("Expected a live rollback button for second.csv before the rerender.");
+  }
+
+  // Roll the first receipt: the rerender detaches the retained second button.
+  await first.getByRole("button", { name: /^Roll back first\.csv/ }).click();
+  await expect(page.locator("#route-announcer")).toHaveText(
+    "Import rolled back. Its immutable receipt remains in history.",
+  );
+  await expect(first).toContainText("ROLLED BACK");
+  expect(await page.evaluate(() => document.documentElement.dataset.confirmCalls)).toBe("1");
+
+  // The detached trigger is stale: no reconfirm, no store effect, second
+  // receipt stays active with live enabled controls.
+  await detachedSecondButton.evaluate((element) => {
+    (element as HTMLButtonElement).click();
+  });
+  expect(await page.evaluate(() => document.documentElement.dataset.confirmCalls)).toBe("1");
+  await expect(second).not.toContainText("ROLLED BACK");
+  await expect(second.locator("button[data-rollback-receipt]")).toBeEnabled();
+  await expect(second.locator("button[data-review-import-receipt]")).toBeEnabled();
+  await expect(page.locator(".import-history-row")).toHaveCount(2);
+});
+
+test("terminal rollback recovery requires the exact receipt destination", async ({ page }) => {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  const alerts: string[] = [];
+  page.on("dialog", (dialog) => {
+    alerts.push(dialog.message());
+    void dialog.accept();
+  });
+  await page.goto("/");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await chooseCsv(page, "destination.csv", [
+    "aapl-in,AAPL,BTO,1,100,0,USD,2026-07-09T14:30:00Z",
+  ]);
+  await previewAndImport(page, 1);
+
+  // The first terminal render is tampered so the exact receipt heading is
+  // missing; a generic #screen focus must not complete recovery, so the
+  // recovery retries only the presentation and lands on the exact heading.
+  await page.evaluate(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+    const getter = descriptor?.get;
+    const setter = descriptor?.set;
+    if (descriptor === undefined || getter === undefined || setter === undefined) {
+      throw new Error("Element.innerHTML is not instrumentable.");
+    }
+    Object.defineProperty(Element.prototype, "innerHTML", {
+      configurable: descriptor.configurable,
+      enumerable: descriptor.enumerable,
+      get: getter,
+      set(this: Element, value: string) {
+        if (this.id === "screen" && value.includes("ROLLED BACK")) {
+          Object.defineProperty(Element.prototype, "innerHTML", descriptor);
+          setter.call(this, value.replace(
+            /data-import-receipt-heading="[^"]*"/g,
+            'data-stripped-heading=""',
+          ));
+          return;
+        }
+        setter.call(this, value);
+      },
+    });
+    window.confirm = () => true;
+  });
+
+  const receipt = page.locator(".import-history-row").filter({ hasText: "destination.csv" });
+  await receipt.getByRole("button", { name: /^Roll back destination\.csv/ }).click();
+  await expect(page.locator("#route-announcer")).toHaveText(
+    "Import rolled back. Its immutable receipt remains in history.",
+  );
+  await expect(receipt).toContainText("ROLLED BACK");
+  const heading = receipt.locator("[data-import-receipt-heading]");
+  await expect(heading).toBeFocused();
+  await expect(receipt.locator("button[data-rollback-receipt]")).toHaveCount(0);
+  await expect(receipt.locator("button[data-review-import-receipt]")).toHaveCount(0);
+  await expect(page.locator(".import-history-row")).toHaveCount(1);
+  expect(alerts).toEqual([]);
+});
+
+test("unrelated receipt controls re-enable immediately after a terminal rollback", async ({ page }) => {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  await page.goto("/");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await chooseCsv(page, "alpha.csv", [
+    "aapl-in,AAPL,BTO,1,100,0,USD,2026-07-09T14:30:00Z",
+  ]);
+  await previewAndImport(page, 1);
+  await page.locator("#import-account").fill("Primary brokerage");
+  await chooseCsv(page, "beta.csv", [
+    "msft-in,MSFT,BTO,2,200,0,USD,2026-07-09T15:30:00Z",
+  ]);
+  await previewAndImport(page, 1);
+  await page.evaluate(() => {
+    window.confirm = () => true;
+  });
+
+  const alpha = page.locator(".import-history-row").filter({ hasText: "alpha.csv" });
+  const beta = page.locator(".import-history-row").filter({ hasText: "beta.csv" });
+  await alpha.getByRole("button", { name: /^Roll back alpha\.csv/ }).click();
+  await expect(page.locator("#route-announcer")).toHaveText(
+    "Import rolled back. Its immutable receipt remains in history.",
+  );
+
+  // No route away/back: the other active receipt's controls are rebound
+  // enabled by the final render with recovery cleared.
+  await expect(alpha).toContainText("ROLLED BACK");
+  await expect(beta).not.toContainText("ROLLED BACK");
+  await expect(beta.locator("button[data-rollback-receipt]")).toBeEnabled();
+  await expect(beta.locator("button[data-review-import-receipt]")).toBeEnabled();
+  await expect(page.locator(".import-history-row")).toHaveCount(2);
+});
+
+test("a silently unfocused terminal heading retries presentation only", async ({ page }) => {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  const alerts: string[] = [];
+  page.on("dialog", (dialog) => {
+    alerts.push(dialog.message());
+    void dialog.accept();
+  });
+  await page.goto("/");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await chooseCsv(page, "focus-loss.csv", [
+    "aapl-in,AAPL,BTO,1,100,0,USD,2026-07-09T14:30:00Z",
+  ]);
+  await previewAndImport(page, 1);
+
+  await page.evaluate(() => {
+    document.documentElement.dataset.confirmCalls = "0";
+    document.documentElement.dataset.terminalRenders = "0";
+    document.documentElement.dataset.failFocus = "0";
+    window.confirm = () => {
+      document.documentElement.dataset.confirmCalls = String(
+        Number(document.documentElement.dataset.confirmCalls) + 1,
+      );
+      return true;
+    };
+    // Count terminal renders to prove the presentation retry happens.
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+    const getter = descriptor?.get;
+    const setter = descriptor?.set;
+    if (descriptor === undefined || getter === undefined || setter === undefined) {
+      throw new Error("Element.innerHTML is not instrumentable.");
+    }
+    Object.defineProperty(Element.prototype, "innerHTML", {
+      configurable: descriptor.configurable,
+      enumerable: descriptor.enumerable,
+      get: getter,
+      set(this: Element, value: string) {
+        if (this.id === "screen" && value.includes("ROLLED BACK")) {
+          document.documentElement.dataset.terminalRenders = String(
+            Number(document.documentElement.dataset.terminalRenders) + 1,
+          );
+        }
+        setter.call(this, value);
+      },
+    });
+    // The first exact heading focus silently no-ops; normal focus resumes at once.
+    const originalFocus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+      if (
+        this.dataset.importReceiptHeading !== undefined
+        && document.documentElement.dataset.failFocus === "1"
+      ) {
+        document.documentElement.dataset.failFocus = "0";
+        return;
+      }
+      return originalFocus.call(this, options);
+    };
+  });
+
+  const receipt = page.locator(".import-history-row").filter({ hasText: "focus-loss.csv" });
+  await page.evaluate(() => {
+    document.documentElement.dataset.failFocus = "1";
+  });
+  await receipt.getByRole("button", { name: /^Roll back focus-loss\.csv/ }).click();
+
+  // The unfocused first attempt is not a completed recovery: presentation is
+  // retried, the exact heading ends focused, one confirm and one rollback
+  // effect, no resubmit, no generic #screen completion, no alert.
+  await expect(page.locator("#route-announcer")).toHaveText(
+    "Import rolled back. Its immutable receipt remains in history.",
+  );
+  await expect(receipt).toContainText("ROLLED BACK");
+  const heading = receipt.locator("[data-import-receipt-heading]");
+  await expect(heading).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement?.id)).not.toBe("screen");
+  expect(await page.evaluate(() => document.documentElement.dataset.terminalRenders)).toBe("2");
+  expect(await page.evaluate(() => document.documentElement.dataset.confirmCalls)).toBe("1");
+  await expect(page.locator(".import-history-row")).toHaveCount(1);
+  await expect(receipt.locator("button[data-rollback-receipt]")).toHaveCount(0);
+  expect(alerts).toEqual([]);
 });

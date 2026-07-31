@@ -1,4 +1,9 @@
-import { JournalApplication } from "../application/journal-application";
+import {
+  ImportRollbackNotCommittedError,
+  ImportRollbackStatusUncertainError,
+  JournalApplication,
+} from "../application/journal-application";
+import { JournalImportRollbackError } from "../application/journal-store";
 import type {
   JournalImportReceipt,
   JournalPlaybookDefinitionRecord,
@@ -919,12 +924,24 @@ function bindSizingForm(root: HTMLElement): void {
   });
 }
 
+/**
+ * App-lifetime recovery state for one exact in-flight or unresolved rollback.
+ * receiptId plus the frozen first reason are the operation identity; the lock
+ * is reapplied from this state on every render, never from a stale snapshot.
+ */
+interface ImportRollbackRecoveryState {
+  readonly receiptId: string;
+  readonly reason: string;
+  status: "committing" | "uncertain" | "terminal-refresh";
+}
+
 function bindRollbacks(
   root: HTMLElement,
-  application: JournalApplication,
   snapshot: JournalWorkspaceSnapshot,
-  beforeRollback: (receiptId: string) => void,
-  refresh: (announcement: string, receiptId: string) => Promise<void>,
+  recovery: ImportRollbackRecoveryState | null,
+  renderGeneration: number,
+  beginRollback: (receiptId: string, button: HTMLButtonElement, generation: number) => void,
+  checkRollbackStatus: (receiptId: string, button: HTMLButtonElement, generation: number) => void,
 ): void {
   root.querySelectorAll<HTMLButtonElement>("[data-rollback-receipt]").forEach((button) => {
     const receiptId = button.dataset.rollbackReceipt;
@@ -951,24 +968,25 @@ function bindRollbacks(
     ) {
       throw new Error("An import rollback action is inconsistent with active receipt history.");
     }
-    button.addEventListener("click", async () => {
-      const confirmed = window.confirm(
-        `Roll back the import from ${receipt.sourceLabel} in ${receipt.accountLabel} (${receipt.importedAtLabel})? Hermes will deactivate each execution for which this is the last active import reference. Executions covered by another active receipt stay active, and immutable source records remain for audit.`,
-      );
-      if (!confirmed) return;
-      beforeRollback(receiptId);
-      button.disabled = true;
+    if (recovery !== null) {
+      // One bounded rollback operation at a time: every rollback and review
+      // control stays locked from recovery state, never a stale snapshot.
       review.disabled = true;
-      try {
-        await application.rollbackImport(receiptId, "User confirmed rollback from the import history.");
-        await refresh("Import rolled back. Its immutable receipt remains in history.", receiptId);
-        focusImportReceiptAfterRefresh(root, receiptId);
-      } catch (error) {
-        button.disabled = false;
-        review.disabled = false;
-        window.alert(error instanceof Error ? error.message : "The rollback could not be completed.");
+      if (recovery.receiptId === receiptId && recovery.status === "uncertain") {
+        button.textContent = "Check rollback status";
+        button.setAttribute(
+          "aria-label",
+          `Check rollback status for ${receipt.sourceLabel} from ${receipt.accountLabel}, ${receipt.importedAtLabel}`,
+        );
+        button.addEventListener("click", () => (
+          checkRollbackStatus(receiptId, button, renderGeneration)
+        ));
+      } else {
+        button.disabled = true;
       }
-    });
+      return;
+    }
+    button.addEventListener("click", () => beginRollback(receiptId, button, renderGeneration));
   });
 }
 
@@ -1209,6 +1227,14 @@ export async function startApp({ root, application, onboarding }: AppDependencie
   let importReceiptReviewAttemptGeneration = 0;
   let csvCommitRecovery: CsvCommitRecoveryState | null = null;
   let csvCommitNotice: string | null = null;
+  let importRollbackRecovery: ImportRollbackRecoveryState | null = null;
+  let renderGeneration = 0;
+  let displacedImportReceiptReview: {
+    readonly evidence: ImportReceiptReviewEvidence | null;
+    readonly continuation: ImportReceiptReviewContinuation | null;
+    readonly failure: ImportReceiptReviewFailureContext | null;
+    readonly pageStart: number;
+  } | null = null;
 
   const csvCommitRecoveryController: CsvCommitRecoveryController = {
     get current() {
@@ -1243,6 +1269,219 @@ export async function startApp({ root, application, onboarding }: AppDependencie
     importReceiptReviewContinuation = null;
     pendingImportReceiptReview = null;
     importReceiptReviewPageStart = 0;
+  };
+
+  const displaceImportReceiptReviewGuidance = () => {
+    // Cancel in-flight generations and hide the open exact receipt guidance
+    // without destroying it; it is restored on a known non-commit and
+    // discarded only on terminal proof.
+    importReceiptReviewAttemptGeneration += 1;
+    displacedImportReceiptReview = {
+      evidence: importReceiptReviewEvidence,
+      continuation: importReceiptReviewContinuation,
+      failure: pendingImportReceiptReview,
+      pageStart: importReceiptReviewPageStart,
+    };
+    importReceiptReviewEvidence = null;
+    importReceiptReviewContinuation = null;
+    pendingImportReceiptReview = null;
+    importReceiptReviewPageStart = 0;
+  };
+  const restoreDisplacedImportReceiptReviewGuidance = () => {
+    if (displacedImportReceiptReview === null) return;
+    importReceiptReviewAttemptGeneration += 1;
+    importReceiptReviewEvidence = displacedImportReceiptReview.evidence;
+    importReceiptReviewContinuation = displacedImportReceiptReview.continuation;
+    pendingImportReceiptReview = displacedImportReceiptReview.failure;
+    importReceiptReviewPageStart = displacedImportReceiptReview.pageStart;
+    displacedImportReceiptReview = null;
+  };
+  const discardDisplacedImportReceiptReviewGuidance = () => {
+    displacedImportReceiptReview = null;
+    importReceiptReviewAttemptGeneration += 1;
+  };
+
+  const focusExactRolledBackReceipt = (receiptId: string): void => {
+    // Generic screen focus is never a completed rollback recovery: require
+    // the exact unique rolled-back history row, its exact heading, and zero
+    // remaining review/rollback actions for the receipt.
+    const rows = Array.from(root.querySelectorAll<HTMLElement>("[data-import-receipt]"))
+      .filter((candidate) => candidate.dataset.importReceipt === receiptId);
+    const snapshotReceipts = snapshot.importHistory.filter(
+      (receipt) => receipt.receiptId === receiptId,
+    );
+    const headings = Array.from(root.querySelectorAll<HTMLElement>(
+      "[data-import-receipt-heading]",
+    )).filter((heading) => heading.dataset.importReceiptHeading === receiptId);
+    const row = rows[0];
+    const heading = headings[0];
+    if (
+      rows.length !== 1
+      || row === undefined
+      || snapshotReceipts.length !== 1
+      || snapshotReceipts[0]?.rolledBack !== true
+      || headings.length !== 1
+      || heading === undefined
+      || !row.contains(heading)
+      || row.querySelector("button[data-rollback-receipt]") !== null
+      || row.querySelector("button[data-review-import-receipt]") !== null
+    ) {
+      throw new Error("The rolled-back receipt destination is unavailable.");
+    }
+    focusChromeSafeElement(root, heading);
+    // DOM focus may silently no-op; an unfocused exact heading is not a
+    // completed recovery, so presentation-only recovery must run.
+    if (root.ownerDocument.activeElement !== heading) {
+      throw new Error("The rolled-back receipt heading did not receive focus.");
+    }
+  };
+
+  const settleImportRollback = async (state: ImportRollbackRecoveryState): Promise<void> => {
+    let result;
+    try {
+      result = await application.rollbackImportSafely(state.receiptId, state.reason);
+    } catch (error) {
+      if (error instanceof ImportRollbackStatusUncertainError) {
+        state.status = "uncertain";
+        try {
+          render(currentTab, false);
+          announceStatus(error.message);
+        } catch {
+          window.alert(error.message);
+        }
+        return;
+      }
+      // Deterministic receipt errors and proven non-commit are known results;
+      // anything else stays a retryable failure with a plain public message.
+      // Displaced exact receipt guidance is restored before the rerender.
+      importRollbackRecovery = null;
+      restoreDisplacedImportReceiptReviewGuidance();
+      const message = error instanceof JournalImportRollbackError
+        || error instanceof ImportRollbackNotCommittedError
+        ? error.message
+        : "The rollback could not be completed. This exact receipt can be retried.";
+      try {
+        render(currentTab, false);
+      } catch {
+        // The store truth is unchanged; the alert below is the visible signal.
+      }
+      window.alert(message);
+      return;
+    }
+    // Terminal proof: discard displaced guidance, consume the coherent result
+    // snapshot, and never resubmit the rollback.
+    state.status = "terminal-refresh";
+    discardDisplacedImportReceiptReviewGuidance();
+    snapshot = result.snapshot;
+    // Rebind with recovery cleared so unrelated receipt controls return at once.
+    importRollbackRecovery = null;
+    try {
+      render("more", false);
+      announceStatus("Import rolled back. Its immutable receipt remains in history.");
+      focusExactRolledBackReceipt(state.receiptId);
+      return;
+    } catch {
+      // Refresh-only recovery below; terminal truth never resubmits.
+    }
+    importRollbackRecovery = state;
+    try {
+      snapshot = await application.loadWorkspace();
+      importRollbackRecovery = null;
+      render("more", false);
+      announceStatus("Import rolled back. Its immutable receipt remains in history.");
+      focusExactRolledBackReceipt(state.receiptId);
+    } catch {
+      // Remain in terminal-refresh: only a later load/render/focus may complete
+      // recovery; the rollback itself is never called again.
+      importRollbackRecovery = state;
+      window.alert(
+        "The import was rolled back, but the journal view could not be refreshed. Reopen the journal to see current history.",
+      );
+    }
+  };
+
+  const beginImportRollback = (
+    receiptId: string,
+    button: HTMLButtonElement,
+    generation: number,
+  ): void => {
+    if (importRollbackRecovery !== null) return;
+    // Reject stale triggers: only the live, enabled, current-generation
+    // control for the exact unique active receipt may start an operation.
+    if (
+      generation !== renderGeneration
+      || !button.isConnected
+      || button.disabled
+      || button.dataset.rollbackReceipt !== receiptId
+      || button.closest<HTMLElement>("[data-import-receipt]")?.dataset.importReceipt
+        !== receiptId
+    ) {
+      return;
+    }
+    const rows = Array.from(root.querySelectorAll<HTMLElement>("[data-import-receipt]"))
+      .filter((candidate) => candidate.dataset.importReceipt === receiptId);
+    if (rows.length !== 1 || snapshot.provenance !== "local") return;
+    const active = snapshot.importHistory.filter((candidate) => (
+      candidate.receiptId === receiptId && !candidate.rolledBack
+    ));
+    const receipt = active.length === 1 ? active[0] : undefined;
+    if (receipt === undefined) return;
+    const confirmed = window.confirm(
+      `Roll back the import from ${receipt.sourceLabel} in ${receipt.accountLabel} (${receipt.importedAtLabel})? Hermes will deactivate each execution for which this is the last active import reference. Executions covered by another active receipt stay active, and immutable source records remain for audit.`,
+    );
+    if (!confirmed) return;
+    const state: ImportRollbackRecoveryState = {
+      receiptId,
+      reason: "User confirmed rollback from the import history.",
+      status: "committing",
+    };
+    importRollbackRecovery = state;
+    displaceImportReceiptReviewGuidance();
+    try {
+      // The lock must be visible synchronously before the first store call.
+      render(currentTab, false);
+    } catch {
+      // Known non-start: the lock could not be established, so no store call.
+      // Restore the displaced guidance before the ordinary rerender.
+      importRollbackRecovery = null;
+      restoreDisplacedImportReceiptReviewGuidance();
+      try {
+        render(currentTab, false);
+      } catch {
+        // The store was never called; the alert below is the visible signal.
+      }
+      window.alert("The rollback was not started. Nothing was changed.");
+      return;
+    }
+    void settleImportRollback(state);
+  };
+
+  const checkImportRollbackStatus = (
+    receiptId: string,
+    button: HTMLButtonElement,
+    generation: number,
+  ): void => {
+    const state = importRollbackRecovery;
+    if (state === null || state.receiptId !== receiptId || state.status !== "uncertain") {
+      return;
+    }
+    if (
+      generation !== renderGeneration
+      || !button.isConnected
+      || button.disabled
+      || button.dataset.rollbackReceipt !== receiptId
+    ) {
+      return;
+    }
+    state.status = "committing";
+    try {
+      render(currentTab, false);
+    } catch {
+      state.status = "uncertain";
+      window.alert("The rollback status check could not be started. Nothing was changed.");
+      return;
+    }
+    void settleImportRollback(state);
   };
   const clearTransientImportReceiptReviewGuidance = () => {
     const retainedConfirmedRecovery = pendingImportReceiptReview?.origin === "confirmed-post-commit"
@@ -1461,6 +1700,7 @@ export async function startApp({ root, application, onboarding }: AppDependencie
   };
   const render = (tab: TabId, announce = true) => {
     currentTab = tab;
+    renderGeneration += 1;
     updateChrome();
     if (
       tradeBrowserState.accountId !== null
@@ -1922,6 +2162,7 @@ export async function startApp({ root, application, onboarding }: AppDependencie
         });
         bindImportReceiptReviewActions(root, snapshot, {
           openReceipt: async (receiptId) => {
+            if (importRollbackRecovery !== null) return;
             const result = await continueImportReceiptReview(receiptId);
             result.focus();
           },
@@ -1976,6 +2217,7 @@ export async function startApp({ root, application, onboarding }: AppDependencie
         const receiptId = failureContext.receiptId;
         bindImportReceiptReviewFailure(root, failureContext, {
           retry: async () => {
+            if (importRollbackRecovery !== null) return;
             const result = await continueImportReceiptReview(receiptId);
             result.focus();
           },
@@ -2170,13 +2412,14 @@ export async function startApp({ root, application, onboarding }: AppDependencie
       render(currentTab, false);
       announceStatus(announcement);
     });
-    bindRollbacks(root, application, snapshot, () => {
-      clearImportReceiptReviewGuidance();
-    }, async (announcement) => {
-      snapshot = await application.loadWorkspace();
-      render(currentTab, false);
-      announceStatus(announcement);
-    });
+    bindRollbacks(
+      root,
+      snapshot,
+      importRollbackRecovery,
+      renderGeneration,
+      beginImportRollback,
+      checkImportRollbackStatus,
+    );
     root.querySelectorAll<HTMLButtonElement>("button[data-calendar-day-step]").forEach((button) => {
       button.addEventListener("click", () => {
         try {

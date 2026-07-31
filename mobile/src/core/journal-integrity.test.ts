@@ -313,8 +313,8 @@ describe("journal integrity golden fixtures", () => {
       committed.receipt.id,
       "Integrity regression: void entire receipt",
     );
-    expect(afterRollback.executions).toHaveLength(0);
-    const emptyProjection = assertActiveLedgerIntegrity(ledgerExecutions(afterRollback));
+    expect(afterRollback.ledger.executions).toHaveLength(0);
+    const emptyProjection = assertActiveLedgerIntegrity(ledgerExecutions(afterRollback.ledger));
     expect(emptyProjection.trades).toHaveLength(0);
     expect(emptyProjection.moneyTotals).toEqual([]);
 

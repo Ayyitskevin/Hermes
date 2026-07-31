@@ -703,14 +703,14 @@ describe("SqliteJournalStore", () => {
         imported.receipt.id,
         "Daily reflections are not owned by CSV receipts",
       );
-      expect(afterRollback.dailyEntries).toEqual([
+      expect(afterRollback.ledger.dailyEntries).toEqual([
         expect.objectContaining({ id: edit.entryVersionId, version: 2 }),
       ]);
 
       const artifact = await source.store.exportUserData();
       const prepared = await destination.store.prepareUserDataRestore(artifact.contents);
       const restored = await destination.store.commitUserDataRestore(prepared);
-      expect(restored.ledger.dailyEntries).toEqual(afterRollback.dailyEntries);
+      expect(restored.ledger.dailyEntries).toEqual(afterRollback.ledger.dailyEntries);
       expect(await count(destination.database, "daily_journal_entry_versions")).toBe(2);
       expect(await count(destination.database, "daily_journal_entry_heads")).toBe(1);
       expect((await destination.store.exportUserData()).archive.stateSha256)
@@ -2896,10 +2896,10 @@ describe("SqliteJournalStore", () => {
       ));
       const rolledBack = await store.rollbackImport(csv.receipt.id, "Remove only the CSV exit");
 
-      expect(rolledBack.executions.map((execution) => execution.id)).toEqual([
+      expect(rolledBack.ledger.executions.map((execution) => execution.id)).toEqual([
         manual.executionId,
       ]);
-      expect(rolledBack.projection.trades[0]).toMatchObject({
+      expect(rolledBack.ledger.projection.trades[0]).toMatchObject({
         status: "OPEN",
         remainingQuantity: "2",
       });
@@ -3985,8 +3985,8 @@ describe("SqliteJournalStore", () => {
         first.receipt.id,
         "Remove the earlier overlapping import",
       );
-      expect(afterFirstRollback.executions).toHaveLength(2);
-      expect(afterFirstRollback.projection.moneyTotals[0]?.netPnl).toBe("10");
+      expect(afterFirstRollback.ledger.executions).toHaveLength(2);
+      expect(afterFirstRollback.ledger.projection.moneyTotals[0]?.netPnl).toBe("10");
       await expect(store.loadImportReviewEvidence(first.receipt.id))
         .rejects.toThrow(/active receipt/i);
       await expect(store.loadImportReviewEvidence(second.receipt.id))
@@ -4007,7 +4007,7 @@ describe("SqliteJournalStore", () => {
         second.receipt.id,
         "Remove the remaining overlapping import",
       );
-      expect(afterSecondRollback.executions).toEqual([]);
+      expect(afterSecondRollback.ledger.executions).toEqual([]);
       await expect(store.loadImportReviewEvidence(second.receipt.id))
         .rejects.toThrow(/active receipt/i);
       expect(await scalar(
@@ -4175,10 +4175,10 @@ describe("SqliteJournalStore", () => {
         "User requested a complete rollback",
       );
 
-      expect(rolledBack.executions).toEqual([]);
-      expect(rolledBack.projection.trades).toEqual([]);
-      expect(rolledBack.imports).toHaveLength(1);
-      expect(rolledBack.imports[0]).toMatchObject({
+      expect(rolledBack.ledger.executions).toEqual([]);
+      expect(rolledBack.ledger.projection.trades).toEqual([]);
+      expect(rolledBack.ledger.imports).toHaveLength(1);
+      expect(rolledBack.ledger.imports[0]).toMatchObject({
         id: committed.receipt.id,
         executionCount: 2,
         rolledBackAtUs: expect.stringMatching(/^[0-9]+$/),
@@ -4257,7 +4257,7 @@ describe("SqliteJournalStore", () => {
       );
 
       expect(committed.receipt.importedAtUs).toBe("2000000");
-      expect(rolledBack.imports[0]?.rolledBackAtUs).toBe("2000000");
+      expect(rolledBack.ledger.imports[0]?.rolledBackAtUs).toBe("2000000");
       expect(await scalar(
         database,
         "SELECT recorded_at_ms FROM import_rollbacks LIMIT 1",
@@ -4266,6 +4266,919 @@ describe("SqliteJournalStore", () => {
       await store.close();
     }
   });
+
+  it("returns already-rolled-back for terminal replays with zero new effects", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const committed = await store.commitCsvImport(preparedCsv());
+      const first = await store.rollbackImport(
+        committed.receipt.id,
+        "First exact rollback reason",
+      );
+      expect(first.outcome).toBe("rolled-back");
+      expect(first.receiptId).toBe(committed.receipt.id);
+      expect(first.ledger.imports[0]?.rolledBackAtUs).not.toBeNull();
+
+      const capture = async () => ({
+        rollbacks: await count(database, "import_rollbacks"),
+        executions: await count(database, "executions"),
+        versions: await count(database, "execution_versions"),
+        rebuildRuns: await count(database, "projection_rebuild_runs"),
+        generation: await scalar(database, "SELECT generation FROM projection_active_state"),
+        rollbackRows: await database.query<SqlRow>(
+          "SELECT import_receipt_id, reason, reverted_execution_count, recorded_at_ms FROM import_rollbacks",
+        ),
+        heads: await database.query<SqlRow>(
+          "SELECT execution_id, execution_version_id FROM execution_heads ORDER BY execution_id",
+        ),
+        voidReasons: await database.query<SqlRow>(
+          "SELECT id, edit_reason FROM execution_versions WHERE is_void = 1 ORDER BY id",
+        ),
+      });
+      const before = await capture();
+
+      // A replay with any reason — different, unnormalized, or invalid — is
+      // the same terminal operation: no clock, ID, projection, or writes.
+      for (const replayReason of [
+        "A different replay reason is ignored",
+        "ab",
+        "x".repeat(600),
+      ]) {
+        const replay = await store.rollbackImport(committed.receipt.id, replayReason);
+        expect(replay.outcome).toBe("already-rolled-back");
+        expect(replay.receiptId).toBe(committed.receipt.id);
+        expect(replay.ledger).toEqual(first.ledger);
+      }
+      expect(await capture()).toEqual(before);
+      expect(before.rollbacks).toBe(1);
+      expect(before.rollbackRows[0]?.reason).toBe("First exact rollback reason");
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("types missing receipts and invalid first-rollback reasons deterministically", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const committed = await store.commitCsvImport(preparedCsv());
+      // Existence resolves before reason validation.
+      await expect(store.rollbackImport("receipt-missing", "ab"))
+        .rejects.toMatchObject({
+          name: "JournalImportRollbackError",
+          conflict: { code: "receipt_not_found" },
+        });
+      for (const invalid of ["ab", "x".repeat(501), "   "]) {
+        await expect(store.rollbackImport(committed.receipt.id, invalid))
+          .rejects.toMatchObject({
+            name: "JournalImportRollbackError",
+            conflict: { code: "invalid_reason" },
+          });
+      }
+      expect(await count(database, "import_rollbacks")).toBe(0);
+      expect((await store.load()).imports[0]?.rolledBackAtUs).toBeNull();
+      const evidence = await store.loadImportRollbackEvidence(committed.receipt.id);
+      expect(evidence?.state).toBe("active");
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("returns coherent tagged evidence for active, rolled-back, and missing receipts", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const committed = await store.commitCsvImport(preparedCsv());
+      expect(await store.loadImportRollbackEvidence("receipt-missing")).toBeNull();
+
+      const active = await store.loadImportRollbackEvidence(committed.receipt.id);
+      expect(active?.state).toBe("active");
+      expect(active?.receiptId).toBe(committed.receipt.id);
+      expect(active?.reason).toBeNull();
+      expect(active?.ledger.imports).toEqual([committed.receipt]);
+      expect(Object.isFrozen(active)).toBe(true);
+
+      await store.rollbackImport(committed.receipt.id, "Evidence reason persists");
+      const terminal = await store.loadImportRollbackEvidence(committed.receipt.id);
+      expect(terminal?.state).toBe("rolled-back");
+      expect(terminal?.receiptId).toBe(committed.receipt.id);
+      expect(terminal?.reason).toBe("Evidence reason persists");
+      expect(terminal?.ledger.imports[0]?.rolledBackAtUs).not.toBeNull();
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("settles concurrent different reasons with one immutable winner", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const committed = await store.commitCsvImport(preparedCsv());
+      const [first, second] = await Promise.all([
+        store.rollbackImport(committed.receipt.id, "First concurrent reason"),
+        store.rollbackImport(committed.receipt.id, "Second concurrent reason"),
+      ]);
+      expect([first.outcome, second.outcome].sort()).toEqual([
+        "already-rolled-back",
+        "rolled-back",
+      ]);
+      expect(first.receiptId).toBe(committed.receipt.id);
+      expect(second.receiptId).toBe(committed.receipt.id);
+      expect(await count(database, "import_rollbacks")).toBe(1);
+      const storedReason = await scalar(database, "SELECT reason FROM import_rollbacks");
+      expect(["First concurrent reason", "Second concurrent reason"]).toContain(storedReason);
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("queues rollback evidence behind an in-flight rollback", async () => {
+    const destination = await createHarness();
+    const database = new BlockingStoreOperationDatabase(destination.database);
+    const store = new SqliteJournalStore(database, deterministicRuntime());
+    const committed = await store.commitCsvImport(preparedCsv());
+    const gate = database.blockNextTransaction();
+    const rollback = store.rollbackImport(committed.receipt.id, "Queue rollback evidence");
+    let evidenceSettled = false;
+    let evidencePromise: Promise<unknown> | null = null;
+    try {
+      await gate.started;
+      evidencePromise = store.loadImportRollbackEvidence(committed.receipt.id).finally(() => {
+        evidenceSettled = true;
+      });
+      await Promise.resolve();
+      expect(evidenceSettled).toBe(false);
+
+      gate.release();
+      await rollback;
+      const evidence = await evidencePromise as {
+        state: string;
+        reason: string | null;
+      } | null;
+      expect(evidence?.state).toBe("rolled-back");
+      expect(evidence?.reason).toBe("Queue rollback evidence");
+      evidencePromise = null;
+    } finally {
+      gate.release();
+      await rollback.catch(() => undefined);
+      if (evidencePromise !== null) await evidencePromise.catch(() => undefined);
+      await store.close();
+    }
+  });
+
+  it("treats missing, undefined, or wrong-typed rollback evidence columns as generic failure", async () => {
+    for (const rolledBack of [false, true] as const) {
+      for (const mode of ["omit", "undefined", "wrong-type"] as const) {
+        const SQL = await sqlJs;
+        const database = new FaultedQueryDatabase(new SQL.Database());
+        const { store } = await createHarness(deterministicRuntime(), database);
+        try {
+          const committed = await store.commitCsvImport(preparedCsv());
+          if (rolledBack) {
+            await store.rollbackImport(committed.receipt.id, "Import used the wrong account");
+          }
+          database.fault = (statement, rows) => {
+            if (!statement.includes("rollback_reason")) return rows;
+            if (mode === "omit") return rows.map(({ rollback_reason: _ignored, ...rest }) => rest);
+            if (mode === "undefined") return rows.map((row) => ({ ...row, rollback_reason: undefined }));
+            return rows.map((row) => ({ ...row, rollback_reason: 42 }));
+          };
+          await expect(store.loadImportRollbackEvidence(committed.receipt.id), `${rolledBack} ${mode}`)
+            .rejects.toThrow();
+          database.fault = null;
+          const evidence = await store.loadImportRollbackEvidence(committed.receipt.id);
+          expect(evidence?.state, `${rolledBack} ${mode} control`).toBe(
+            rolledBack ? "rolled-back" : "active",
+          );
+        } finally {
+          await store.close();
+        }
+      }
+    }
+  });
+
+  it("fails closed on a forged terminal tuple, duplicate rows, or receipt rebinding", async () => {
+    const SQL = await sqlJs;
+    // A forged timestamp alone is an incoherent mixed tuple: generic failure.
+    for (const mode of ["timestamp-only", "full-tuple", "duplicate", "rebound-id"] as const) {
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      try {
+        const committed = await store.commitCsvImport(preparedCsv());
+        database.fault = (statement, rows) => {
+          if (!statement.includes("AS rollback_id")) return rows;
+          if (mode === "timestamp-only") {
+            return rows.map((row) => ({ ...row, rollback_at_ms_text: "123" }));
+          }
+          if (mode === "full-tuple") {
+            return rows.map((row) => ({
+              ...row,
+              rollback_id: "import-rollback:forged",
+              rollback_at_ms_text: "123",
+              rollback_reason: "Forged terminal tuple",
+            }));
+          }
+          if (mode === "duplicate") return [...rows, ...rows];
+          return rows.map((row) => ({ ...row, id: "receipt:rebound" }));
+        };
+        await expect(
+          store.rollbackImport(committed.receipt.id, "A valid rollback reason"),
+          mode,
+        ).rejects.toThrow();
+        expect(await count(database, "import_rollbacks"), mode).toBe(0);
+        expect((await store.load()).imports[0]?.rolledBackAtUs, mode).toBeNull();
+        database.fault = null;
+        // Healthy control: the same exact rollback still succeeds once.
+        const control = await store.rollbackImport(committed.receipt.id, "A valid rollback reason");
+        expect(control.outcome, mode).toBe("rolled-back");
+        await expectHealthyDatabase(database);
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("fails closed when exact source rows are substituted, omitted, or duplicated", async () => {
+    const SQL = await sqlJs;
+    for (const mode of ["substitute", "omit", "duplicate"] as const) {
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      try {
+        const first = await store.commitCsvImport(preparedCsv(ROUND_TRIP_CSV, "first.csv"));
+        const secondCsv = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+          + "other-fill,MSFT,BUY,2,200,0,USD,2026-07-01T15:30:00Z";
+        const second = await store.commitCsvImport(preparedCsv(secondCsv, "second.csv"));
+        const foreignRows = await database.query<SqlRow>(
+          `SELECT occurrence.execution_id AS execution_id
+             FROM import_execution_occurrences AS occurrence
+             JOIN import_receipts AS receipt ON receipt.batch_id = occurrence.import_batch_id
+            WHERE receipt.id = ? LIMIT 1`,
+          [second.receipt.id],
+        );
+        const foreignExecutionId = foreignRows[0]?.execution_id;
+        if (typeof foreignExecutionId !== "string") {
+          throw new Error("Expected a foreign execution for the substitution fault.");
+        }
+        database.fault = (statement, rows) => {
+          if (!statement.includes("occurrence_batch_id")) return rows;
+          if (mode === "substitute") {
+            // The exact R1 source result carries R2's execution instead.
+            return rows.map((row) => ({
+              ...row,
+              occurrence_execution_id: foreignExecutionId,
+              execution_id: foreignExecutionId,
+            }));
+          }
+          if (mode === "omit") return [];
+          return [...rows, ...rows];
+        };
+        await expect(
+          store.rollbackImport(first.receipt.id, "Exact source proof must fail closed"),
+          mode,
+        ).rejects.toThrow();
+        // The transaction rolled back: zero rollback rows, both receipts and
+        // every execution still active.
+        expect(await count(database, "import_rollbacks"), mode).toBe(0);
+        const ledger = await store.load();
+        expect(ledger.imports.find((receipt) => receipt.id === first.receipt.id)
+          ?.rolledBackAtUs, mode).toBeNull();
+        expect(ledger.imports.find((receipt) => receipt.id === second.receipt.id)
+          ?.rolledBackAtUs, mode).toBeNull();
+        expect(ledger.executions, mode).toHaveLength(3);
+        database.fault = null;
+        // Healthy control: the exact rollback succeeds and voids only
+        // first.csv executions.
+        const control = await store.rollbackImport(
+          first.receipt.id,
+          "Exact source proof must fail closed",
+        );
+        expect(control.outcome, mode).toBe("rolled-back");
+        const afterControl = await store.load();
+        expect(afterControl.executions, mode).toHaveLength(1);
+        expect(afterControl.imports.find((receipt) => receipt.id === second.receipt.id)
+          ?.rolledBackAtUs, mode).toBeNull();
+        await expectHealthyDatabase(database);
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("rejects forged coverage classification before either exclusive or shared mutation", async () => {
+    const SQL = await sqlJs;
+
+    const exclusiveDatabase = new FaultedQueryDatabase(new SQL.Database());
+    const exclusiveHarness = await createHarness(deterministicRuntime(), exclusiveDatabase);
+    try {
+      const committed = await exclusiveHarness.store.commitCsvImport(preparedCsv());
+      exclusiveDatabase.fault = (statement, rows) => (
+        statement.includes("/* rollback-coverage */")
+          ? rows.map((row) => ({ ...row, has_other_active_receipt: 1 }))
+          : rows
+      );
+      await expect(exclusiveHarness.store.rollbackImport(
+        committed.receipt.id,
+        "Forged positive coverage must not skip exact ownership",
+      )).rejects.toThrow(/exact rebinding/i);
+      expect(await count(exclusiveDatabase, "import_rollbacks")).toBe(0);
+      expect((await exclusiveHarness.store.load()).executions).toHaveLength(2);
+      exclusiveDatabase.fault = null;
+      await expect(exclusiveHarness.store.rollbackImport(
+        committed.receipt.id,
+        "Healthy exclusive control",
+      )).resolves.toMatchObject({ outcome: "rolled-back" });
+    } finally {
+      await exclusiveHarness.store.close();
+    }
+
+    const sharedDatabase = new FaultedQueryDatabase(new SQL.Database());
+    const sharedHarness = await createHarness(deterministicRuntime(), sharedDatabase);
+    const firstCsv = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+      + "shared-fill,AAPL,BUY,1,100,0,USD,2026-07-01T13:30:00Z";
+    const secondCsv = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+      + "shared-fill,AAPL,BUY,1,100,0,USD,2026-07-01T13:30:00Z\r\n"
+      + "second-fill,AAPL,SELL,1,110,0,USD,2026-07-01T14:30:00Z";
+    try {
+      const first = await sharedHarness.store.commitCsvImport(preparedCsv(firstCsv, "first.csv"));
+      await sharedHarness.store.commitCsvImport(preparedCsv(secondCsv, "second.csv"));
+      let armed = true;
+      sharedDatabase.fault = (statement, rows) => {
+        if (!armed || !statement.includes("/* rollback-coverage */")) return rows;
+        armed = false;
+        return rows.map((row) => ({ ...row, has_other_active_receipt: 0 }));
+      };
+      await expect(sharedHarness.store.rollbackImport(
+        first.receipt.id,
+        "One-shot negative coverage must not void a shared execution",
+      )).rejects.toThrow(/exact rebinding/i);
+      expect(armed).toBe(false);
+      expect(await count(sharedDatabase, "import_rollbacks")).toBe(0);
+      expect((await sharedHarness.store.load()).executions).toHaveLength(2);
+      sharedDatabase.fault = null;
+      const control = await sharedHarness.store.rollbackImport(
+        first.receipt.id,
+        "Healthy shared control",
+      );
+      expect(control.outcome).toBe("rolled-back");
+      expect(control.ledger.executions).toHaveLength(2);
+      expect(await scalar(
+        sharedDatabase,
+        `SELECT reverted_execution_count FROM import_rollbacks
+          WHERE import_receipt_id = '${first.receipt.id}'`,
+      )).toBe(0);
+      await expectHealthyDatabase(sharedDatabase);
+    } finally {
+      await sharedHarness.store.close();
+    }
+  });
+
+  it("grounds a coordinated three-read shared-coverage lie in actual SQLite state", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    const faultedShapes = new Set<string>();
+    const coordinatedSharedLie = (statement: string, rows: readonly SqlRow[]) => {
+      if (statement.includes("/* rollback-coverage */")) {
+        faultedShapes.add("primary");
+        return rows.map((row) => ({ ...row, has_other_active_receipt: 1 }));
+      }
+      if (statement.includes("/* exact-terminal-heads */")) {
+        faultedShapes.add("independent");
+        return rows.map((row) => ({ ...row, overlapping_active_receipt: 1 }));
+      }
+      if (statement.includes("/* exact-terminal-predicate */")) {
+        faultedShapes.add("aggregate");
+        return rows.map((row) => ({ ...row, violation_count: 0 }));
+      }
+      return rows;
+    };
+    try {
+      const committed = await store.commitCsvImport(preparedCsv());
+      const before = {
+        versions: await count(database, "execution_versions"),
+        heads: await database.query<SqlRow>(
+          "SELECT execution_id, execution_version_id FROM execution_heads ORDER BY execution_id",
+        ),
+      };
+      database.fault = coordinatedSharedLie;
+      await expect(store.rollbackImport(
+        committed.receipt.id,
+        "Coordinated read lies still require stored coverage",
+      )).rejects.toThrow(/database-side exact binding/i);
+      expect(faultedShapes).toEqual(new Set(["primary", "independent"]));
+      expect(await count(database, "import_rollbacks")).toBe(0);
+      expect(await count(database, "execution_versions")).toBe(before.versions);
+      expect(await database.query(
+        "SELECT execution_id, execution_version_id FROM execution_heads ORDER BY execution_id",
+      )).toEqual(before.heads);
+      expect((await store.load()).executions).toHaveLength(2);
+      await expect(store.rollbackImport(
+        committed.receipt.id,
+        "A second faulted attempt is not terminal replay",
+      )).rejects.toThrow(/database-side exact binding/i);
+      await expect(store.loadImportRollbackEvidence(committed.receipt.id))
+        .resolves.toMatchObject({ state: "active" });
+
+      database.fault = null;
+      const healthy = await store.rollbackImport(
+        committed.receipt.id,
+        "Healthy exclusive retry after coordinated read faults",
+      );
+      expect(healthy.outcome).toBe("rolled-back");
+      expect(healthy.ledger.executions).toEqual([]);
+      const terminalBefore = {
+        rollbacks: await count(database, "import_rollbacks"),
+        versions: await count(database, "execution_versions"),
+        heads: await database.query<SqlRow>(
+          "SELECT execution_id, execution_version_id FROM execution_heads ORDER BY execution_id",
+        ),
+      };
+
+      faultedShapes.clear();
+      database.fault = coordinatedSharedLie;
+      await expect(store.rollbackImport(committed.receipt.id, "Faulted terminal replay"))
+        .rejects.toThrow(/terminal proof/i);
+      await expect(store.loadImportRollbackEvidence(committed.receipt.id))
+        .resolves.toBeNull();
+      expect(faultedShapes).toEqual(new Set(["primary", "independent"]));
+      expect({
+        rollbacks: await count(database, "import_rollbacks"),
+        versions: await count(database, "execution_versions"),
+        heads: await database.query<SqlRow>(
+          "SELECT execution_id, execution_version_id FROM execution_heads ORDER BY execution_id",
+        ),
+      }).toEqual(terminalBefore);
+
+      database.fault = null;
+      await expect(store.rollbackImport(committed.receipt.id, "Healthy terminal replay"))
+        .resolves.toMatchObject({ outcome: "already-rolled-back" });
+      await expect(store.loadImportRollbackEvidence(committed.receipt.id))
+        .resolves.toMatchObject({ state: "rolled-back" });
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("grounds a coordinated forged terminal tuple in the actual rollback row", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    const sharedCsv = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+      + "shared-fill,AAPL,BUY,1,100,0,USD,2026-07-01T13:30:00Z";
+    const durableRollbackState = async () => ({
+      rollbacks: await count(database, "import_rollbacks"),
+      executionVersions: await count(database, "execution_versions"),
+      heads: await database.query<SqlRow>(
+        "SELECT execution_id, execution_version_id FROM execution_heads ORDER BY execution_id",
+      ),
+      projectionRuns: await count(database, "projection_rebuild_runs"),
+      activeProjection: await database.query<SqlRow>(
+        `SELECT workspace_id, active_rebuild_run_id, generation,
+                execution_heads_sha256, activated_at_ms
+           FROM projection_active_state
+          ORDER BY workspace_id`,
+      ),
+      tradeProjections: await count(database, "trade_projections"),
+      allocations: await count(database, "trade_execution_allocations"),
+      lotMatches: await count(database, "trade_lot_matches"),
+      moneyTotals: await count(database, "trade_money_totals"),
+    });
+    try {
+      const first = await store.commitCsvImport(preparedCsv(sharedCsv, "r1.csv"));
+      const second = await store.commitCsvImport(preparedCsv(sharedCsv, "r2.csv"));
+      expect(first.receipt.id).not.toBe(second.receipt.id);
+      expect(second.receipt.executionCount).toBe(0);
+      expect(second.ledger.executions).toHaveLength(1);
+      expect(await count(database, "import_execution_occurrences")).toBe(2);
+      const before = await durableRollbackState();
+      const activeExecutionId = second.ledger.executions[0]?.id;
+      if (activeExecutionId === undefined) throw new Error("Expected one shared execution.");
+
+      const forgedTerminal = {
+        id: "import-rollback:forged-terminal",
+        recordedAtMs: "123",
+        reason: "Forged query-only terminal tuple",
+      };
+      const faultedShapes = new Set<string>();
+      database.fault = (statement, rows) => {
+        if (
+          statement.includes("batch.account_id")
+          && statement.includes("rollback.id AS rollback_id")
+        ) {
+          faultedShapes.add("evidence-tuple");
+          return rows.map((row) => ({
+            ...row,
+            rollback_id: forgedTerminal.id,
+            rollback_at_ms_text: forgedTerminal.recordedAtMs,
+            rollback_reason: forgedTerminal.reason,
+          }));
+        }
+        if (
+          statement.includes("receipt.recorded_at_ms,")
+          && statement.includes("rollback.id AS rollback_id")
+        ) {
+          faultedShapes.add("initial-tuple");
+          return rows.map((row) => ({
+            ...row,
+            rollback_id: forgedTerminal.id,
+            rollback_at_ms_text: forgedTerminal.recordedAtMs,
+            rollback_reason: forgedTerminal.reason,
+          }));
+        }
+        if (statement.includes("/* exact-terminal-predicate */")) {
+          faultedShapes.add("summary");
+          return rows.map((row) => ({ ...row, terminal_count: 1 }));
+        }
+        if (
+          statement.includes("WHERE batch.workspace_id = ?")
+          && statement.includes("rollback_at_ms_text")
+          && !statement.includes("rollback.id AS rollback_id")
+        ) {
+          faultedShapes.add("ledger-timestamp");
+          return rows.map((row) => (
+            row.id === first.receipt.id
+              ? { ...row, rollback_at_ms_text: forgedTerminal.recordedAtMs }
+              : row
+          ));
+        }
+        return rows;
+      };
+
+      await expect(store.rollbackImport(
+        first.receipt.id,
+        "A forged terminal tuple cannot replace the actual rollback row",
+      )).rejects.toThrow(/terminal proof/i);
+      // The database-side tuple sentinel rejects before fact/summary evidence
+      // or a forged ledger can turn an active receipt into terminal success.
+      expect(faultedShapes).toEqual(new Set(["initial-tuple"]));
+      expect(await durableRollbackState()).toEqual(before);
+      expect(await count(database, "import_rollbacks")).toBe(0);
+
+      await expect(store.loadImportRollbackEvidence(first.receipt.id)).resolves.toBeNull();
+      expect(faultedShapes).toEqual(new Set([
+        "initial-tuple",
+        "evidence-tuple",
+        "ledger-timestamp",
+      ]));
+      expect(await durableRollbackState()).toEqual(before);
+
+      database.fault = null;
+      const actualBeforeRollback = await store.load();
+      expect(actualBeforeRollback.executions).toHaveLength(1);
+      expect(actualBeforeRollback.executions[0]?.id).toBe(activeExecutionId);
+      expect(actualBeforeRollback.imports.find((receipt) => receipt.id === first.receipt.id)
+        ?.rolledBackAtUs).toBeNull();
+      expect(actualBeforeRollback.imports.find((receipt) => receipt.id === second.receipt.id)
+        ?.rolledBackAtUs).toBeNull();
+      await expect(store.loadImportRollbackEvidence(first.receipt.id))
+        .resolves.toMatchObject({ state: "active" });
+
+      const healthy = await store.rollbackImport(
+        first.receipt.id,
+        "Record the real shared rollback",
+      );
+      expect(healthy.outcome).toBe("rolled-back");
+      expect(healthy.ledger.executions).toHaveLength(1);
+      expect(healthy.ledger.executions[0]?.id).toBe(activeExecutionId);
+      expect(healthy.ledger.imports.find((receipt) => receipt.id === second.receipt.id)
+        ?.rolledBackAtUs).toBeNull();
+      expect(await count(database, "import_rollbacks")).toBe(1);
+      expect(await scalar(
+        database,
+        `SELECT reverted_execution_count FROM import_rollbacks
+          WHERE import_receipt_id = '${first.receipt.id}'`,
+      )).toBe(0);
+
+      const terminal = await durableRollbackState();
+      for (const field of ["id", "time", "reason"] as const) {
+        database.fault = (statement, rows) => {
+          if (!statement.includes("rollback.id AS rollback_id")) return rows;
+          return rows.map((row) => ({
+            ...row,
+            ...(field === "id" ? { rollback_id: "import-rollback:wrong" } : {}),
+            ...(field === "time" ? { rollback_at_ms_text: "0" } : {}),
+            ...(field === "reason" ? { rollback_reason: "Wrong stored reason" } : {}),
+          }));
+        };
+        await expect(store.rollbackImport(first.receipt.id, "Any replay reason"), field)
+          .rejects.toThrow(/terminal proof/i);
+        await expect(store.loadImportRollbackEvidence(first.receipt.id), field)
+          .resolves.toBeNull();
+        expect(await durableRollbackState(), field).toEqual(terminal);
+      }
+
+      database.fault = null;
+      await expect(store.rollbackImport(first.receipt.id, "Healthy terminal replay"))
+        .resolves.toMatchObject({ outcome: "already-rolled-back" });
+      await expect(store.loadImportRollbackEvidence(first.receipt.id))
+        .resolves.toMatchObject({ state: "rolled-back", reason: "Record the real shared rollback" });
+      expect(await durableRollbackState()).toEqual(terminal);
+      await expectHealthyDatabase(database);
+    } finally {
+      database.fault = null;
+      await store.close();
+    }
+  });
+
+  it("rejects coordinated partial and empty rollback fact sets by stored cardinality", async () => {
+    const SQL = await sqlJs;
+    for (const mode of ["partial", "empty"] as const) {
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      const durableRollbackState = async () => ({
+        rollbacks: await count(database, "import_rollbacks"),
+        executionVersions: await count(database, "execution_versions"),
+        heads: await database.query<SqlRow>(
+          "SELECT execution_id, execution_version_id FROM execution_heads ORDER BY execution_id",
+        ),
+        projectionRuns: await count(database, "projection_rebuild_runs"),
+        activeProjection: await database.query<SqlRow>(
+          `SELECT workspace_id, active_rebuild_run_id, generation,
+                  execution_heads_sha256, activated_at_ms
+             FROM projection_active_state
+            ORDER BY workspace_id`,
+        ),
+        tradeProjections: await count(database, "trade_projections"),
+        allocations: await count(database, "trade_execution_allocations"),
+        lotMatches: await count(database, "trade_lot_matches"),
+        moneyTotals: await count(database, "trade_money_totals"),
+      });
+      let primaryReads = 0;
+      let independentReads = 0;
+      let aggregateReads = 0;
+      const resetReads = () => {
+        primaryReads = 0;
+        independentReads = 0;
+        aggregateReads = 0;
+      };
+      const coordinatedOmission = (statement: string, rows: readonly SqlRow[]) => {
+        if (statement.includes("/* rollback-coverage */")) {
+          primaryReads += 1;
+          return mode === "partial" ? rows.slice(1) : [];
+        }
+        if (statement.includes("/* exact-terminal-heads */")) {
+          independentReads += 1;
+          return mode === "partial" ? rows.slice(1) : [];
+        }
+        if (statement.includes("/* exact-terminal-predicate */")) {
+          aggregateReads += 1;
+          return rows.map((row) => ({
+            ...row,
+            linked_count: mode === "partial" ? 1 : 0,
+            violation_count: 0,
+          }));
+        }
+        return rows;
+      };
+      try {
+        const committed = await store.commitCsvImport(preparedCsv());
+        const activeExecutionIds = (await store.load()).executions
+          .map((execution) => execution.id)
+          .sort();
+        expect(activeExecutionIds, mode).toHaveLength(2);
+        const before = await durableRollbackState();
+
+        database.fault = coordinatedOmission;
+        await expect(store.rollbackImport(
+          committed.receipt.id,
+          "Coordinated omissions cannot shrink the exact rollback set",
+        ), `${mode} initial rollback`).rejects.toThrow(/database-side cardinality binding/i);
+        // The database sentinel runs before any write or returned aggregate can
+        // participate in success, so the forged linked_count is never trusted.
+        expect({ primaryReads, independentReads, aggregateReads }, mode).toEqual({
+          primaryReads: 1,
+          independentReads: 1,
+          aggregateReads: 0,
+        });
+        expect(await durableRollbackState(), mode).toEqual(before);
+        const stillActive = await store.load();
+        expect(stillActive.executions.map((execution) => execution.id).sort(), mode)
+          .toEqual(activeExecutionIds);
+        expect(stillActive.imports.find((receipt) => receipt.id === committed.receipt.id)
+          ?.rolledBackAtUs, mode).toBeNull();
+        await expect(store.loadImportRollbackEvidence(committed.receipt.id), mode)
+          .resolves.toMatchObject({ state: "active" });
+
+        database.fault = null;
+        const healthy = await store.rollbackImport(
+          committed.receipt.id,
+          "Healthy retry after coordinated omission",
+        );
+        expect(healthy.outcome, mode).toBe("rolled-back");
+        expect(healthy.ledger.executions, mode).toEqual([]);
+        const terminal = await durableRollbackState();
+        expect(terminal.rollbacks, mode).toBe(1);
+
+        resetReads();
+        database.fault = coordinatedOmission;
+        await expect(store.rollbackImport(
+          committed.receipt.id,
+          "Faulted replay cannot shrink the exact rollback set",
+        ), `${mode} terminal replay`).rejects.toThrow(/terminal proof/i);
+        await expect(store.loadImportRollbackEvidence(committed.receipt.id), mode)
+          .resolves.toBeNull();
+        expect({ primaryReads, independentReads, aggregateReads }, mode).toEqual({
+          primaryReads: 2,
+          independentReads: 2,
+          aggregateReads: 0,
+        });
+        expect(await durableRollbackState(), mode).toEqual(terminal);
+
+        database.fault = null;
+        await expect(store.rollbackImport(committed.receipt.id, "Healthy terminal replay"), mode)
+          .resolves.toMatchObject({ outcome: "already-rolled-back" });
+        await expect(store.loadImportRollbackEvidence(committed.receipt.id), mode)
+          .resolves.toMatchObject({ state: "rolled-back" });
+        expect(await durableRollbackState(), mode).toEqual(terminal);
+        await expectHealthyDatabase(database);
+      } finally {
+        database.fault = null;
+        await store.close();
+      }
+    }
+  });
+
+  it("requires exactly one affected workspace from the rollback cardinality sentinel", async () => {
+    const SQL = await sqlJs;
+    for (const reportedChanges of [0, 2] as const) {
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      try {
+        const committed = await store.commitCsvImport(preparedCsv());
+        const before = {
+          versions: await count(database, "execution_versions"),
+          heads: await database.query<SqlRow>(
+            "SELECT execution_id, execution_version_id FROM execution_heads ORDER BY execution_id",
+          ),
+          projectionRuns: await count(database, "projection_rebuild_runs"),
+        };
+        database.runFault = (statement, result) => (
+          statement.includes("/* rollback-cardinality-sentinel */")
+            ? { ...result, changes: reportedChanges }
+            : result
+        );
+
+        await expect(store.rollbackImport(
+          committed.receipt.id,
+          "The sentinel must affect exactly one workspace",
+        ), String(reportedChanges)).rejects.toThrow(/database-side cardinality binding/i);
+        expect(await count(database, "import_rollbacks"), String(reportedChanges)).toBe(0);
+        expect(await count(database, "execution_versions"), String(reportedChanges))
+          .toBe(before.versions);
+        expect(await database.query(
+          "SELECT execution_id, execution_version_id FROM execution_heads ORDER BY execution_id",
+        ), String(reportedChanges)).toEqual(before.heads);
+        expect(await count(database, "projection_rebuild_runs"), String(reportedChanges))
+          .toBe(before.projectionRuns);
+        expect((await store.load()).executions, String(reportedChanges)).toHaveLength(2);
+
+        database.runFault = null;
+        await expect(store.rollbackImport(
+          committed.receipt.id,
+          "Healthy retry after a rejected sentinel result",
+        ), String(reportedChanges)).resolves.toMatchObject({ outcome: "rolled-back" });
+        await expectHealthyDatabase(database);
+      } finally {
+        database.runFault = null;
+        await store.close();
+      }
+    }
+  });
+
+  it("independently rebinds paired batch and paired current payload aliases", async () => {
+    const SQL = await sqlJs;
+    for (const mode of ["paired-batches", "paired-head-payload"] as const) {
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      try {
+        const committed = await store.commitCsvImport(preparedCsv());
+        database.fault = (statement, rows) => {
+          if (!statement.includes("/* rollback-coverage */")) return rows;
+          if (mode === "paired-batches") {
+            return rows.map((row) => ({
+              ...row,
+              receipt_batch_id: "import-batch:paired-forgery",
+              occurrence_batch_id: "import-batch:paired-forgery",
+            }));
+          }
+          return rows.map((row) => ({
+            ...row,
+            head_version_id: "execution-version:paired-forgery",
+            current_version_id: "execution-version:paired-forgery",
+            price_text: "999",
+            version_sha256: "f".repeat(64),
+          }));
+        };
+        await expect(store.rollbackImport(
+          committed.receipt.id,
+          "Paired aliases still require an independent database fact",
+        ), mode).rejects.toThrow(/exact rebinding/i);
+        expect(await count(database, "import_rollbacks"), mode).toBe(0);
+        expect(await count(database, "execution_versions"), mode).toBe(2);
+        database.fault = null;
+        await expect(store.rollbackImport(
+          committed.receipt.id,
+          "Healthy paired-binder control",
+        ), mode).resolves.toMatchObject({ outcome: "rolled-back" });
+        await expectHealthyDatabase(database);
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("rejects substituted, omitted, duplicated, or injected terminal coverage rows", async () => {
+    const SQL = await sqlJs;
+    for (const mode of ["substitute", "omit", "duplicate", "inject"] as const) {
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      const corrupt = (rows: readonly SqlRow[]): readonly SqlRow[] => {
+        const first = rows[0];
+        if (first === undefined) return rows;
+        if (mode === "omit") return rows.slice(1);
+        if (mode === "duplicate") return [first, ...rows];
+        const foreignId = `execution:${mode}-terminal-forgery`;
+        const forged = {
+          ...first,
+          occurrence_execution_id: foreignId,
+          execution_id: foreignId,
+          head_execution_id: foreignId,
+          current_execution_id: foreignId,
+        };
+        return mode === "substitute" ? [forged, ...rows.slice(1)] : [...rows, forged];
+      };
+      try {
+        const committed = await store.commitCsvImport(preparedCsv());
+        let coverageReads = 0;
+        database.fault = (statement, rows) => {
+          if (!statement.includes("/* rollback-coverage */")) return rows;
+          coverageReads += 1;
+          return coverageReads === 2 ? corrupt(rows) : rows;
+        };
+        await expect(store.rollbackImport(
+          committed.receipt.id,
+          "Post-write terminal facts must be independently exact",
+        ), `${mode} first rollback`).rejects.toThrow(/terminal coverage proof/i);
+        expect(coverageReads, mode).toBe(2);
+        expect(await count(database, "import_rollbacks"), mode).toBe(0);
+        expect(await count(database, "execution_versions"), mode).toBe(2);
+
+        database.fault = null;
+        await store.rollbackImport(
+          committed.receipt.id,
+          "Healthy terminal control",
+        );
+        database.fault = (statement, rows) => (
+          statement.includes("/* rollback-coverage */") ? corrupt(rows) : rows
+        );
+        await expect(store.rollbackImport(committed.receipt.id, "Any replay reason"), mode)
+          .rejects.toThrow(/terminal proof/i);
+        await expect(store.loadImportRollbackEvidence(committed.receipt.id), mode)
+          .resolves.toBeNull();
+
+        database.fault = null;
+        await expect(store.rollbackImport(committed.receipt.id, "Any replay reason"), mode)
+          .resolves.toMatchObject({ outcome: "already-rolled-back" });
+        await expect(store.loadImportRollbackEvidence(committed.receipt.id), mode)
+          .resolves.toMatchObject({ state: "rolled-back" });
+        await expectHealthyDatabase(database);
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("rejects terminal replay and evidence when exact coverage does not hold", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      const committed = await store.commitCsvImport(preparedCsv());
+      await store.rollbackImport(committed.receipt.id, "Coverage applies to replay and evidence");
+      // A terminal receipt whose exclusively owned executions still read as
+      // active is never terminal proof, for replay or evidence.
+      database.fault = (statement, rows) => (
+        statement.includes("rollback-coverage")
+          ? rows.map((row) => ({ ...row, is_void: 0 }))
+          : rows
+      );
+      await expect(store.rollbackImport(committed.receipt.id, "Any replay reason"))
+        .rejects.toThrow();
+      expect(await store.loadImportRollbackEvidence(committed.receipt.id)).toBeNull();
+      database.fault = null;
+      // Healthy controls: terminal replay and evidence succeed.
+      const replay = await store.rollbackImport(committed.receipt.id, "Any replay reason");
+      expect(replay.outcome).toBe("already-rolled-back");
+      const evidence = await store.loadImportRollbackEvidence(committed.receipt.id);
+      expect(evidence?.state).toBe("rolled-back");
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
   it("commits playbook definition lifecycle transitions with stable identity and deterministic heads", async () => {
     const { database, store } = await createHarness();
     try {

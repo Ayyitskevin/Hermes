@@ -16,6 +16,8 @@ import type {
   JournalTradeReviewRecord,
   JournalWorkspaceRecord,
   CsvImportCommitEvidence,
+  ImportRollbackResult,
+  JournalImportRollbackEvidence,
   ManualExecutionCommitEvidence,
   ManualExecutionCommitResult,
   PreparedCsvImport,
@@ -32,6 +34,7 @@ import {
   JournalRestoreError,
   JournalTradeReviewError,
   CsvImportExactEvidenceUnavailableError,
+  JournalImportRollbackError,
   ManualExecutionExactEvidenceUnavailableError,
 } from "../application/journal-store";
 import {
@@ -383,7 +386,7 @@ export class SessionJournalStore implements JournalStore {
   /** Append-only receipt-owned exact import identity; rollback never rewrites it. */
   private csvImportBindings = new Map<string, SessionCsvImportBinding>();
   private manualSubmissions = new Map<string, SessionManualSubmission>();
-  /** One entry per rolled-back receipt; null until immutable reason persistence ships. */
+  /** One entry per rolled-back receipt; null marks a legacy rollback that predates reason persistence. */
   private rollbackReasons = new Map<string, string | null>();
   /** Append-only history; only reviewHeadByTradeSubjectId is projected by load(). */
   private reviewVersions: JournalTradeReviewRecord[] = [];
@@ -1724,13 +1727,39 @@ export class SessionJournalStore implements JournalStore {
     this.manualSubmissions.set(submissionId, { ...submission, acknowledged: true });
   }
 
-  async rollbackImport(receiptId: string, reason: string): Promise<JournalLedgerSnapshot> {
+  async rollbackImport(receiptId: string, reason: string): Promise<ImportRollbackResult> {
     this.assertOpen();
-    if (reason.trim().length < 3) throw new Error("Provide a reason before rolling back an import.");
+    // receiptId alone is the terminal operation identity: resolve existence
+    // and terminal state before validating the proposed reason.
     const receiptIndex = this.receipts.findIndex((receipt) => receipt.id === receiptId);
     const receipt = this.receipts[receiptIndex];
-    if (receipt === undefined || receipt.rolledBackAtUs !== null) {
-      throw new Error("Import receipt is missing or already rolled back.");
+    if (receipt === undefined) {
+      throw new JournalImportRollbackError({
+        code: "receipt_not_found",
+        message: "The import receipt is missing.",
+      });
+    }
+    if (receipt.rolledBackAtUs !== null) {
+      // Terminal replay: zero clock, ID, projection, or write effects, and the
+      // first stored reason is never compared, replaced, or appended — even
+      // when the replay reason differs or is otherwise invalid. The explicit
+      // reason entry (a legacy null included) must exist: an incoherent
+      // missing entry is never a success.
+      if (!this.rollbackReasons.has(receiptId)) {
+        throw new Error("The rolled-back receipt is missing its rollback reason entry.");
+      }
+      return Object.freeze({
+        outcome: "already-rolled-back",
+        receiptId,
+        ledger: await this.load(),
+      });
+    }
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 3 || normalizedReason.length > 500) {
+      throw new JournalImportRollbackError({
+        code: "invalid_reason",
+        message: "Rollback reason must contain 3-500 characters.",
+      });
     }
     const nextInactiveExecutions = new Map(this.inactiveExecutions);
     const nextExecutions = this.executions.flatMap((execution) => {
@@ -1754,11 +1783,48 @@ export class SessionJournalStore implements JournalStore {
     );
     const nextReceipts = [...this.receipts];
     nextReceipts[receiptIndex] = { ...receipt, rolledBackAtUs: nowUs };
+    // The first normalized reason is immutable once stored; a later retry with
+    // any reason returns already-rolled-back above without touching it. The
+    // entry is populated before any live assignment so a thrown Map.set
+    // leaves the receipt active and state unchanged, and the swap itself has
+    // no callback or await between assignments.
+    const nextRollbackReasons = new Map(this.rollbackReasons);
+    nextRollbackReasons.set(receiptId, normalizedReason);
     this.executions = nextExecutions;
     this.inactiveExecutions = nextInactiveExecutions;
     this.receipts = nextReceipts;
-    this.rollbackReasons.set(receiptId, null);
-    return this.load();
+    this.rollbackReasons = nextRollbackReasons;
+    return Object.freeze({
+      outcome: "rolled-back",
+      receiptId,
+      ledger: await this.load(),
+    });
+  }
+
+  async loadImportRollbackEvidence(
+    receiptId: string,
+  ): Promise<JournalImportRollbackEvidence | null> {
+    this.assertOpen();
+    const receipt = this.receipts.find((candidate) => candidate.id === receiptId);
+    if (receipt === undefined) return null;
+    const rolledBack = receipt.rolledBackAtUs !== null;
+    const storedReason = this.rollbackReasons.get(receiptId);
+    if (rolledBack && storedReason === undefined) return null;
+    if (!rolledBack && storedReason !== undefined) return null;
+    const ledger = await this.load();
+    const projected = ledger.imports.filter((candidate) => candidate.id === receiptId);
+    if (
+      projected.length !== 1
+      || JSON.stringify(projected[0]) !== JSON.stringify(receipt)
+    ) {
+      return null;
+    }
+    return Object.freeze({
+      state: rolledBack ? "rolled-back" : "active",
+      receiptId,
+      reason: rolledBack ? storedReason ?? null : null,
+      ledger,
+    });
   }
 
   async close(): Promise<void> {

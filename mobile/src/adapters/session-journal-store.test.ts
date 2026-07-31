@@ -115,9 +115,9 @@ describe("browser session journal ownership", () => {
         imported.receipt.id,
         "Remove only the imported exit",
       );
-      expect(rolledBack.executions).toHaveLength(1);
-      expect(rolledBack.executions[0]?.id).toBe(entry.executionId);
-      expect(rolledBack.projection.trades[0]).toMatchObject({
+      expect(rolledBack.ledger.executions).toHaveLength(1);
+      expect(rolledBack.ledger.executions[0]?.id).toBe(entry.executionId);
+      expect(rolledBack.ledger.projection.trades[0]).toMatchObject({
         status: "OPEN",
         remainingQuantity: "1",
       });
@@ -577,8 +577,8 @@ describe("browser session journal ownership", () => {
         first.receipt.id,
         "Remove the earlier overlapping import",
       );
-      expect(afterFirstRollback.executions).toHaveLength(2);
-      expect(afterFirstRollback.projection.trades[0]?.moneyTotals[0]?.netPnl).toBe("10");
+      expect(afterFirstRollback.ledger.executions).toHaveLength(2);
+      expect(afterFirstRollback.ledger.projection.trades[0]?.moneyTotals[0]?.netPnl).toBe("10");
       await expect(store.loadImportReviewEvidence(first.receipt.id))
         .rejects.toThrow(/active receipt/i);
       await expect(store.loadImportReviewEvidence(second.receipt.id))
@@ -594,7 +594,7 @@ describe("browser session journal ownership", () => {
         second.receipt.id,
         "Remove the remaining overlapping import",
       );
-      expect(afterSecondRollback.executions).toEqual([]);
+      expect(afterSecondRollback.ledger.executions).toEqual([]);
       await expect(store.loadImportReviewEvidence(second.receipt.id))
         .rejects.toThrow(/active receipt/i);
 
@@ -716,7 +716,176 @@ describe("browser session journal ownership", () => {
       );
 
       expect(committed.receipt.importedAtUs).toBe("2000000");
-      expect(rolledBack.imports[0]?.rolledBackAtUs).toBe("2000000");
+      expect(rolledBack.ledger.imports[0]?.rolledBackAtUs).toBe("2000000");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("returns already-rolled-back for any terminal replay with zero new effects", async () => {
+    let nowMs = 1_800_000_000_000;
+    const store = new SessionJournalStore({ nowMs: () => nowMs++ });
+    try {
+      const committed = await store.commitCsvImport(prepared(IMPORT_A, "replay.csv"));
+      const first = await store.rollbackImport(
+        committed.receipt.id,
+        "First exact rollback reason",
+      );
+      expect(first.outcome).toBe("rolled-back");
+      expect(first.receiptId).toBe(committed.receipt.id);
+      const afterFirst = await store.load();
+
+      // A replay with any reason — different, unnormalized, or invalid — is
+      // the same terminal operation: no clock, ID, or write effects.
+      for (const replayReason of [
+        "A different replay reason is ignored",
+        "ab",
+        "x".repeat(600),
+      ]) {
+        const replay = await store.rollbackImport(committed.receipt.id, replayReason);
+        expect(replay.outcome).toBe("already-rolled-back");
+        expect(replay.receiptId).toBe(committed.receipt.id);
+        expect(replay.ledger).toEqual(afterFirst);
+      }
+      expect(await store.load()).toEqual(afterFirst);
+
+      // The first normalized reason is immutable across export.
+      const artifact = await store.exportUserData();
+      const payload = artifact.archive.payload.data as unknown as SessionJournalPayload;
+      expect(payload.rollbackReasons).toEqual([
+        [committed.receipt.id, "First exact rollback reason"],
+      ]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("types missing receipts and invalid first-rollback reasons deterministically", async () => {
+    const store = new SessionJournalStore({ nowMs: () => 1_800_000_000_000 });
+    try {
+      const committed = await store.commitCsvImport(prepared(IMPORT_A, "typed.csv"));
+      // Existence resolves before reason validation.
+      await expect(store.rollbackImport("session-receipt:missing", "ab"))
+        .rejects.toMatchObject({
+          name: "JournalImportRollbackError",
+          conflict: { code: "receipt_not_found" },
+        });
+      await expect(store.rollbackImport(committed.receipt.id, "ab"))
+        .rejects.toMatchObject({
+          name: "JournalImportRollbackError",
+          conflict: { code: "invalid_reason" },
+        });
+      await expect(store.rollbackImport(committed.receipt.id, "x".repeat(501)))
+        .rejects.toMatchObject({
+          name: "JournalImportRollbackError",
+          conflict: { code: "invalid_reason" },
+        });
+      await expect(store.rollbackImport(committed.receipt.id, "   "))
+        .rejects.toMatchObject({
+          name: "JournalImportRollbackError",
+          conflict: { code: "invalid_reason" },
+        });
+      // The rejected attempts left the receipt active.
+      const evidence = await store.loadImportRollbackEvidence(committed.receipt.id);
+      expect(evidence?.state).toBe("active");
+      expect((await store.load()).imports[0]?.rolledBackAtUs).toBeNull();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("returns coherent tagged evidence for active, rolled-back, and missing receipts", async () => {
+    const store = new SessionJournalStore({ nowMs: () => 1_800_000_000_000 });
+    try {
+      const committed = await store.commitCsvImport(prepared(IMPORT_A, "evidence.csv"));
+      expect(await store.loadImportRollbackEvidence("session-receipt:missing")).toBeNull();
+
+      const active = await store.loadImportRollbackEvidence(committed.receipt.id);
+      expect(active?.state).toBe("active");
+      expect(active?.receiptId).toBe(committed.receipt.id);
+      expect(active?.reason).toBeNull();
+      expect(active?.ledger.imports).toEqual([committed.receipt]);
+      expect(Object.isFrozen(active)).toBe(true);
+
+      await store.rollbackImport(committed.receipt.id, "Evidence reason persists");
+      const terminal = await store.loadImportRollbackEvidence(committed.receipt.id);
+      expect(terminal?.state).toBe("rolled-back");
+      expect(terminal?.receiptId).toBe(committed.receipt.id);
+      expect(terminal?.reason).toBe("Evidence reason persists");
+      expect(terminal?.ledger.imports[0]?.rolledBackAtUs).not.toBeNull();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("settles concurrent different reasons with one immutable winner", async () => {
+    const store = new SessionJournalStore({ nowMs: () => 1_800_000_000_000 });
+    try {
+      const committed = await store.commitCsvImport(prepared(IMPORT_A, "race.csv"));
+      const [first, second] = await Promise.all([
+        store.rollbackImport(committed.receipt.id, "First concurrent reason"),
+        store.rollbackImport(committed.receipt.id, "Second concurrent reason"),
+      ]);
+      expect([first.outcome, second.outcome]).toEqual(["rolled-back", "already-rolled-back"]);
+      expect(first.ledger).toEqual(second.ledger);
+      const artifact = await store.exportUserData();
+      const payload = artifact.archive.payload.data as unknown as SessionJournalPayload;
+      expect(payload.rollbackReasons).toEqual([
+        [committed.receipt.id, "First concurrent reason"],
+      ]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("leaves session state unchanged when storing the rollback reason fails", async () => {
+    const store = new SessionJournalStore({ nowMs: () => 1_800_000_000_000 });
+    try {
+      const committed = await store.commitCsvImport(prepared(IMPORT_A, "atomic.csv"));
+      const before = await store.load();
+      const originalSet = Map.prototype.set;
+      Map.prototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+        if (key === committed.receipt.id) {
+          throw new Error("Injected rollback reason store failure.");
+        }
+        return originalSet.call(this, key, value);
+      } as typeof Map.prototype.set;
+      try {
+        await expect(store.rollbackImport(
+          committed.receipt.id,
+          "Reason storage fails atomically",
+        )).rejects.toThrow("Injected rollback reason store failure.");
+      } finally {
+        Map.prototype.set = originalSet;
+      }
+      // The thrown Map.set happened before any live assignment: the receipt
+      // is still active, unchanged, and retryable.
+      expect(await store.load()).toEqual(before);
+      const retry = await store.rollbackImport(
+        committed.receipt.id,
+        "Reason storage fails atomically",
+      );
+      expect(retry.outcome).toBe("rolled-back");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("fails closed when a terminal receipt loses its rollback reason entry", async () => {
+    const store = new SessionJournalStore({ nowMs: () => 1_800_000_000_000 });
+    try {
+      const committed = await store.commitCsvImport(prepared(IMPORT_A, "incoherent.csv"));
+      await store.rollbackImport(committed.receipt.id, "Terminal state then entry loss");
+      const internals = store as unknown as {
+        rollbackReasons: Map<string, string | null>;
+      };
+      internals.rollbackReasons.delete(committed.receipt.id);
+
+      // An incoherent missing entry is never a terminal success and never
+      // evidence; it is an unknown outcome that becomes typed uncertainty.
+      await expect(store.rollbackImport(committed.receipt.id, "Any replay reason"))
+        .rejects.toThrow(/rollback reason entry/);
+      expect(await store.loadImportRollbackEvidence(committed.receipt.id)).toBeNull();
     } finally {
       await store.close();
     }

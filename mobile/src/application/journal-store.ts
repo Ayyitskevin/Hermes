@@ -371,6 +371,44 @@ export class JournalImportError extends Error {
   }
 }
 
+/**
+ * The terminal outcome of one exact import rollback operation. receiptId alone
+ * is the operation identity: a replay with any reason returns
+ * "already-rolled-back" without comparing, replacing, or appending the first
+ * stored reason. The ledger is coherent with the returned outcome.
+ */
+export interface ImportRollbackResult {
+  readonly outcome: "rolled-back" | "already-rolled-back";
+  readonly receiptId: string;
+  readonly ledger: JournalLedgerSnapshot;
+}
+
+/**
+ * Read-only coherent evidence for one exact receipt identity. Positively
+ * distinguishes an active receipt from a terminal rolled-back receipt; a
+ * terminal state carries the stored first normalized reason, or explicit null
+ * for a legacy rollback that predates reason persistence. null evidence means
+ * the receipt is nonexistent or the receipt/ledger projection is incoherent.
+ */
+export interface JournalImportRollbackEvidence {
+  readonly state: "active" | "rolled-back";
+  readonly receiptId: string;
+  readonly reason: string | null;
+  readonly ledger: JournalLedgerSnapshot;
+}
+
+export interface ImportRollbackConflict {
+  readonly code: "receipt_not_found" | "invalid_reason";
+  readonly message: string;
+}
+
+export class JournalImportRollbackError extends Error {
+  constructor(readonly conflict: ImportRollbackConflict) {
+    super(conflict.message);
+    this.name = "JournalImportRollbackError";
+  }
+}
+
 export interface JournalRestoreConflict {
   readonly code:
     | "invalid_archive"
@@ -426,6 +464,22 @@ export interface JournalStore {
   ): Promise<PlaybookDefinitionCommitResult>;
   loadUnacknowledgedManualExecutions(): Promise<readonly UnacknowledgedManualExecution[]>;
   acknowledgeManualExecution(submissionId: string): Promise<void>;
-  rollbackImport(receiptId: string, reason: string): Promise<JournalLedgerSnapshot>;
+  /**
+   * Terminal-operation rollback of one exact receipt. receiptId alone is the
+   * operation identity: an existing rollback returns "already-rolled-back"
+   * with zero clock, ID, projection, or write effects, even when the replay
+   * reason differs or is invalid. A missing receipt is a deterministic
+   * JournalImportRollbackError; an invalid reason is only validated for an
+   * active first rollback.
+   */
+  rollbackImport(receiptId: string, reason: string): Promise<ImportRollbackResult>;
+  /**
+   * Read-only coherent evidence for one exact receipt identity, from one
+   * adapter operation/snapshot. Returns null only when the receipt is
+   * nonexistent or incoherent; it never writes and never generates IDs.
+   */
+  loadImportRollbackEvidence(
+    receiptId: string,
+  ): Promise<JournalImportRollbackEvidence | null>;
   close(): Promise<void>;
 }

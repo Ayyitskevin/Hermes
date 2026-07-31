@@ -6,6 +6,8 @@ import type {
   CsvImportCommitResult,
   DailyJournalCommitResult,
   JournalImportReceipt,
+  JournalImportRollbackEvidence,
+  JournalLedgerSnapshot,
   JournalPlaybookDefinitionRecord,
   JournalRestoreCommitResult,
   JournalStore,
@@ -21,6 +23,7 @@ import type {
 import {
   JournalDailyEntryError,
   JournalImportError,
+  JournalImportRollbackError,
   JournalManualExecutionError,
   JournalPlaybookDefinitionError,
   JournalRestoreError,
@@ -97,6 +100,81 @@ export class CsvImportCommitStatusUncertainError extends Error {
     );
     this.name = "CsvImportCommitStatusUncertainError";
   }
+}
+
+export class ImportRollbackStatusUncertainError extends Error {
+  constructor(cause: unknown) {
+    super(
+      "Hermes could not confirm whether this import was rolled back. Do not roll it back again; check the status of this exact receipt.",
+      { cause },
+    );
+    this.name = "ImportRollbackStatusUncertainError";
+  }
+}
+
+/**
+ * Coherent evidence proves the exact receipt is still active after an unknown
+ * rollback outcome: the rollback is a known non-commit and may be retried.
+ */
+export class ImportRollbackNotCommittedError extends Error {
+  constructor(cause: unknown) {
+    super(
+      "Hermes confirmed this import was not rolled back. You can retry the rollback of this exact receipt.",
+      { cause },
+    );
+    this.name = "ImportRollbackNotCommittedError";
+  }
+}
+
+/**
+ * Application-level rollback outcome: the store ledger is already mapped to a
+ * workspace snapshot here, never in the UI layer.
+ */
+export interface ImportRollbackApplicationResult {
+  readonly outcome: "rolled-back" | "already-rolled-back";
+  readonly receiptId: string;
+  readonly snapshot: JournalWorkspaceSnapshot;
+}
+
+/**
+ * Exact-target coherence for rollback results and evidence: the claimed
+ * identity must equal the requested receipt and the coherent ledger must
+ * contain exactly one import with that ID. Terminal claims additionally
+ * require a non-null rolledBackAtUs. Anything else is incoherent and is never
+ * a success; only validated data may set the view mode or map to a snapshot.
+ */
+function terminalRollbackReceipt(
+  requestedReceiptId: string,
+  claimedReceiptId: string,
+  ledger: JournalLedgerSnapshot,
+): JournalImportReceipt | null {
+  if (claimedReceiptId !== requestedReceiptId) return null;
+  const matches = ledger.imports.filter((receipt) => receipt.id === requestedReceiptId);
+  if (matches.length !== 1) return null;
+  const receipt = matches[0];
+  if (receipt === undefined) return null;
+  return receipt.rolledBackAtUs === null ? null : receipt;
+}
+
+function coherentRollbackEvidence(
+  requestedReceiptId: string,
+  evidence: JournalImportRollbackEvidence,
+): boolean {
+  if (evidence.receiptId !== requestedReceiptId) return false;
+  const matches = evidence.ledger.imports.filter(
+    (receipt) => receipt.id === requestedReceiptId,
+  );
+  if (matches.length !== 1) return false;
+  const receipt = matches[0];
+  if (receipt === undefined) return false;
+  if (evidence.state === "active") {
+    return receipt.rolledBackAtUs === null && evidence.reason === null;
+  }
+  if (evidence.state === "rolled-back") {
+    return receipt.rolledBackAtUs !== null
+      && (typeof evidence.reason === "string" || evidence.reason === null);
+  }
+  return false;
 }
 
 /**
@@ -627,10 +705,77 @@ export class JournalApplication {
     await this.store.acknowledgeManualExecution(submissionId);
   }
 
-  async rollbackImport(receiptId: string, reason: string): Promise<JournalWorkspaceSnapshot> {
-    const ledger = await this.store.rollbackImport(receiptId, reason);
+  async rollbackImport(
+    receiptId: string,
+    reason: string,
+  ): Promise<ImportRollbackApplicationResult> {
+    const result = await this.store.rollbackImport(receiptId, reason);
+    const outcome = result.outcome;
+    if (
+      (outcome !== "rolled-back" && outcome !== "already-rolled-back")
+      || terminalRollbackReceipt(receiptId, result.receiptId, result.ledger) === null
+    ) {
+      // A mismatched or malformed direct result is an unknown outcome, never
+      // a success: the safe path retries and reconciles from exact evidence.
+      throw new Error("The journal store returned an incoherent import rollback result.");
+    }
     this.viewMode = "local";
-    return workspaceSnapshotFromLedger(ledger);
+    return {
+      outcome,
+      receiptId,
+      snapshot: workspaceSnapshotFromLedger(result.ledger),
+    };
+  }
+
+  async rollbackImportSafely(
+    receiptId: string,
+    reason: string,
+  ): Promise<ImportRollbackApplicationResult> {
+    let lastError: unknown;
+    let hadUnknownError = false;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await this.rollbackImport(receiptId, reason);
+      } catch (error) {
+        if (error instanceof JournalImportRollbackError) {
+          if (!hadUnknownError) throw error;
+          // After an earlier unknown outcome, a domain error cannot prove the
+          // first attempt did not roll back. Fall through to exact evidence.
+        } else {
+          hadUnknownError = true;
+        }
+        lastError = error;
+      }
+    }
+    let evidence: JournalImportRollbackEvidence | null;
+    try {
+      evidence = await this.store.loadImportRollbackEvidence(receiptId);
+    } catch (error) {
+      // Evidence is only reachable after an unknown rollback outcome, so every
+      // evidence failure is typed uncertainty, never false success/failure.
+      throw new ImportRollbackStatusUncertainError(error);
+    }
+    if (evidence === null) {
+      throw new ImportRollbackStatusUncertainError(lastError);
+    }
+    if (!coherentRollbackEvidence(receiptId, evidence)) {
+      // Mismatched or malformed evidence is typed uncertainty, never a
+      // success and never a known non-commit.
+      throw new ImportRollbackStatusUncertainError(
+        new Error("The journal store returned incoherent import rollback evidence."),
+      );
+    }
+    if (evidence.state === "active") {
+      // Proven non-commit: the exact receipt is still active and retryable.
+      throw new ImportRollbackNotCommittedError(lastError);
+    }
+    // Synthesize already-rolled-back only from proven terminal state.
+    this.viewMode = "local";
+    return {
+      outcome: "already-rolled-back",
+      receiptId: evidence.receiptId,
+      snapshot: workspaceSnapshotFromLedger(evidence.ledger),
+    };
   }
 
   async close(): Promise<void> {

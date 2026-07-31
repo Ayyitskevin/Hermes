@@ -15,6 +15,8 @@ import type {
   JournalTradeReviewRecord,
   JournalWorkspaceRecord,
   CsvImportCommitEvidence,
+  ImportRollbackResult,
+  JournalImportRollbackEvidence,
   ManualExecutionCommitEvidence,
   ManualExecutionCommitResult,
   DailyJournalCommitResult,
@@ -27,6 +29,7 @@ import type {
 import {
   JournalDailyEntryError,
   JournalImportError,
+  JournalImportRollbackError,
   JournalManualExecutionError,
   JournalPlaybookDefinitionError,
   JournalRestoreError,
@@ -169,6 +172,28 @@ interface ReviewPlaybookDefinitionReference {
   readonly id: string;
   readonly versionId: string;
   readonly revision: string;
+}
+
+interface RollbackExecutionFact {
+  readonly receiptId: string;
+  readonly receiptBatchId: string;
+  readonly occurrenceBatchId: string;
+  readonly occurrenceExecutionId: string;
+  readonly executionId: string;
+  readonly headExecutionId: string;
+  readonly headVersionId: string;
+  readonly currentExecutionId: string;
+  readonly currentVersionId: string;
+  readonly versionNumber: number;
+  readonly side: string;
+  readonly positionEffect: string;
+  readonly quantityText: string;
+  readonly priceText: string;
+  readonly quoteCurrencyCode: string;
+  readonly executedAtUs: string;
+  readonly versionSha256: string;
+  readonly isVoid: number;
+  readonly hasOtherActiveReceipt: number;
 }
 
 function requireText(row: SqlRow, column: string): string {
@@ -3044,7 +3069,7 @@ export class SqliteJournalStore implements JournalStore {
     }
   }
 
-  async rollbackImport(receiptId: string, reason: string): Promise<JournalLedgerSnapshot> {
+  async rollbackImport(receiptId: string, reason: string): Promise<ImportRollbackResult> {
     return this.withRegularStoreOperation(
       () => this.rollbackImportWithinStoreOperation(receiptId, reason),
     );
@@ -3053,94 +3078,211 @@ export class SqliteJournalStore implements JournalStore {
   private async rollbackImportWithinStoreOperation(
     receiptId: string,
     reason: string,
-  ): Promise<JournalLedgerSnapshot> {
+  ): Promise<ImportRollbackResult> {
     this.assertOpen();
     await this.verifySchema();
-    const normalizedReason = reason.trim();
-    if (normalizedReason.length < 3 || normalizedReason.length > 500) {
-      throw new Error("Rollback reason must contain 3-500 characters.");
-    }
 
-    await this.database.transaction(async () => {
-      let nowMs = this.runtime.nowMs();
+    const outcome = await this.database.transaction(async () => {
+      // receiptId alone is the terminal operation identity: resolve existence
+      // and terminal state before reading the clock, generating IDs, or
+      // validating the proposed reason. Exactly one row must exist; rollback
+      // state is a coherent all-null active tuple or all-non-null terminal
+      // tuple, never a single trusted column.
       const receiptRows = await this.database.query<SqlRow>(
-        `SELECT receipt.batch_id, receipt.recorded_at_ms
+        `SELECT receipt.id, receipt.recorded_at_ms,
+                rollback.id AS rollback_id,
+                CAST(rollback.recorded_at_ms AS TEXT) AS rollback_at_ms_text,
+                rollback.reason AS rollback_reason
            FROM import_receipts AS receipt
            LEFT JOIN import_rollbacks AS rollback ON rollback.import_receipt_id = receipt.id
-          WHERE receipt.id = ? AND receipt.outcome = 'committed' AND rollback.id IS NULL
-          LIMIT 1`,
+          WHERE receipt.id = ? AND receipt.outcome = 'committed'`,
         [receiptId],
       );
-      const receiptRow = receiptRows[0];
-      if (receiptRow === undefined) throw new Error("Import receipt is missing or already rolled back.");
+      if (receiptRows.length !== 1) {
+        if (receiptRows.length === 0) {
+          throw new JournalImportRollbackError({
+            code: "receipt_not_found",
+            message: "The import receipt is missing.",
+          });
+        }
+        throw new Error("Import rollback proof returned duplicate receipt rows.");
+      }
+      const receiptRow = receiptRows[0] as SqlRow;
+      if (requireText(receiptRow, "id") !== receiptId) {
+        throw new Error("Import rollback proof returned a different receipt.");
+      }
+      const rollbackId = requireNullableText(receiptRow, "rollback_id");
+      const rollbackMs = requireNullableText(receiptRow, "rollback_at_ms_text");
+      const rollbackReason = requireNullableText(receiptRow, "rollback_reason");
+      const terminalParts = [rollbackId, rollbackMs, rollbackReason].filter(
+        (part) => part !== null,
+      ).length;
+      if (terminalParts !== 0 && terminalParts !== 3) {
+        throw new Error("Import rollback proof returned an incoherent rollback tuple.");
+      }
+      if (terminalParts === 3) {
+        // Terminal replay: zero clock, ID, projection, or write effects, and
+        // the first stored reason is never compared, replaced, or appended —
+        // even when the replay reason differs or is otherwise invalid. A
+        // terminal receipt with an exclusively owned execution still active
+        // is never terminal proof.
+        if (!(await this.rollbackTerminalCoverageHolds(receiptId, {
+          rollbackId: rollbackId as string,
+          rollbackAtMs: rollbackMs as string,
+          rollbackReason: rollbackReason as string,
+        }))) {
+          throw new Error("Import rollback terminal proof failed exact coverage.");
+        }
+        return "already-rolled-back" as const;
+      }
+      const normalizedReason = reason.trim();
+      if (normalizedReason.length < 3 || normalizedReason.length > 500) {
+        throw new JournalImportRollbackError({
+          code: "invalid_reason",
+          message: "Rollback reason must contain 3-500 characters.",
+        });
+      }
+      let nowMs = this.runtime.nowMs();
       nowMs = Math.max(nowMs, requireSafeInteger(receiptRow, "recorded_at_ms"));
-      const batchId = requireText(receiptRow, "batch_id");
-      const sourced = await this.database.query<SqlRow>(
-        `SELECT DISTINCT execution.id AS execution_id, current.id AS current_version_id,
-                current.version_number, current.side, current.position_effect,
-                current.quantity_text, current.price_text, current.quote_currency_code,
-                CAST(current.executed_at_us AS TEXT) AS executed_at_us_text,
-                current.version_sha256
-           FROM import_execution_occurrences AS occurrence
-           JOIN executions AS execution ON execution.id = occurrence.execution_id
-           JOIN execution_heads AS head ON head.execution_id = execution.id
-           JOIN execution_versions AS current ON current.id = head.execution_version_id
-          WHERE occurrence.import_batch_id = ? AND current.is_void = 0
-          ORDER BY execution.id`,
-        [batchId],
-      );
-
+      // Two disjoint query shapes must agree on the complete exact linked set,
+      // every redundant identity, the current payload, and coverage class.
+      // Returned bridge rows classify work, but never directly author a write.
+      const rollbackFacts = await this.readAndBindRollbackExecutionFacts(receiptId);
       let revertedExecutionCount = 0;
-      for (const row of sourced) {
-        const executionId = requireText(row, "execution_id");
-        const activeCoverage = await this.database.query<SqlRow>(
-          `SELECT 1 AS covered
-             FROM import_execution_occurrences AS occurrence
-             JOIN import_receipts AS receipt ON receipt.batch_id = occurrence.import_batch_id
-             LEFT JOIN import_rollbacks AS rollback
-               ON rollback.import_receipt_id = receipt.id
-            WHERE occurrence.execution_id = ?
-              AND receipt.id <> ?
-              AND receipt.outcome = 'committed'
-              AND rollback.id IS NULL
-            LIMIT 1`,
-          [executionId, receiptId],
-        );
-        if (activeCoverage[0] !== undefined) continue;
+      for (const fact of rollbackFacts) {
+        if (fact.isVoid === 1 || fact.hasOtherActiveReceipt === 1) continue;
         const versionId = this.runtime.newId("execution-version");
         const voidHash = sha256Hex(canonicalJson({
-          previous: requireText(row, "version_sha256"),
+          previous: fact.versionSha256,
           rollbackReceiptId: receiptId,
           void: true,
         }));
-        await this.database.run(
+        const inserted = await this.database.run(
           `INSERT INTO execution_versions (
             id, execution_id, workspace_id, version_number, side, position_effect,
             quantity_text, price_text, quote_currency_code, executed_at_us,
             is_void, edit_reason, version_sha256, recorded_at_ms
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+          )
+          SELECT ?, current.execution_id, current.workspace_id,
+                 current.version_number + 1, current.side, current.position_effect,
+                 current.quantity_text, current.price_text,
+                 current.quote_currency_code, current.executed_at_us,
+                 1, ?, ?, ?
+            FROM execution_versions AS current
+            JOIN execution_heads AS head
+              ON head.execution_id = current.execution_id
+             AND head.execution_version_id = current.id
+           WHERE current.id = ?
+             AND current.execution_id = ?
+             AND current.workspace_id = ?
+             AND current.version_number = ?
+             AND current.side = ?
+             AND current.position_effect = ?
+             AND current.quantity_text = ?
+             AND current.price_text = ?
+             AND current.quote_currency_code = ?
+             AND CAST(current.executed_at_us AS TEXT) = ?
+             AND current.version_sha256 = ?
+             AND current.is_void = 0
+             AND head.execution_id = ?
+             AND head.execution_version_id = ?
+             AND EXISTS (
+               SELECT 1
+                 FROM import_receipts AS target
+                 JOIN import_execution_occurrences AS linked
+                   ON linked.import_batch_id = target.batch_id
+                WHERE target.id = ?
+                  AND target.outcome = 'committed'
+                  AND target.batch_id = ?
+                  AND linked.import_batch_id = ?
+                  AND linked.execution_id = ?
+                  AND linked.execution_id = current.execution_id
+             )
+             AND NOT EXISTS (
+               SELECT 1
+                 FROM import_execution_occurrences AS covering_link
+                 JOIN import_receipts AS covering_receipt
+                   ON covering_receipt.batch_id = covering_link.import_batch_id
+                 LEFT JOIN import_rollbacks AS covering_rollback
+                   ON covering_rollback.import_receipt_id = covering_receipt.id
+                WHERE covering_link.execution_id = current.execution_id
+                  AND covering_receipt.id <> ?
+                  AND covering_receipt.outcome = 'committed'
+                  AND covering_rollback.id IS NULL
+             )`,
           [
             versionId,
-            executionId,
-            WORKSPACE_ID,
-            requireSafeInteger(row, "version_number") + 1,
-            requireText(row, "side"),
-            requireText(row, "position_effect"),
-            requireText(row, "quantity_text"),
-            requireText(row, "price_text"),
-            requireText(row, "quote_currency_code"),
-            requireText(row, "executed_at_us_text"),
             normalizedReason,
             voidHash,
             nowMs,
+            fact.currentVersionId,
+            fact.currentExecutionId,
+            WORKSPACE_ID,
+            fact.versionNumber,
+            fact.side,
+            fact.positionEffect,
+            fact.quantityText,
+            fact.priceText,
+            fact.quoteCurrencyCode,
+            fact.executedAtUs,
+            fact.versionSha256,
+            fact.headExecutionId,
+            fact.headVersionId,
+            receiptId,
+            fact.receiptBatchId,
+            fact.occurrenceBatchId,
+            fact.occurrenceExecutionId,
+            receiptId,
           ],
         );
-        await this.database.run(
+        if (inserted.changes !== 1) {
+          throw new Error("Import rollback conditional void insertion lost exact ownership.");
+        }
+        const updated = await this.database.run(
           `UPDATE execution_heads
               SET execution_version_id = ?, changed_at_ms = ?
-            WHERE execution_id = ?`,
-          [versionId, nowMs, executionId],
+            WHERE execution_id = ?
+              AND workspace_id = ?
+              AND execution_version_id = ?
+              AND EXISTS (
+                SELECT 1
+                  FROM import_receipts AS target
+                  JOIN import_execution_occurrences AS linked
+                    ON linked.import_batch_id = target.batch_id
+                 WHERE target.id = ?
+                   AND target.outcome = 'committed'
+                   AND target.batch_id = ?
+                   AND linked.import_batch_id = ?
+                   AND linked.execution_id = ?
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM import_execution_occurrences AS covering_link
+                  JOIN import_receipts AS covering_receipt
+                    ON covering_receipt.batch_id = covering_link.import_batch_id
+                  LEFT JOIN import_rollbacks AS covering_rollback
+                    ON covering_rollback.import_receipt_id = covering_receipt.id
+                 WHERE covering_link.execution_id = execution_heads.execution_id
+                   AND covering_receipt.id <> ?
+                   AND covering_receipt.outcome = 'committed'
+                   AND covering_rollback.id IS NULL
+              )`,
+          [
+            versionId,
+            nowMs,
+            fact.executionId,
+            WORKSPACE_ID,
+            fact.currentVersionId,
+            receiptId,
+            fact.receiptBatchId,
+            fact.occurrenceBatchId,
+            fact.occurrenceExecutionId,
+            receiptId,
+          ],
         );
+        if (updated.changes !== 1) {
+          throw new Error("Import rollback conditional head update lost exact ownership.");
+        }
         revertedExecutionCount += 1;
       }
 
@@ -3152,12 +3294,13 @@ export class SqliteJournalStore implements JournalStore {
         "rollback",
         nowMs,
       );
-      await this.database.run(
+      const rollbackRecordId = this.runtime.newId("import-rollback");
+      const rollbackInserted = await this.database.run(
         `INSERT INTO import_rollbacks (
           id, import_receipt_id, reason, reverted_execution_count, result_sha256, recorded_at_ms
         ) VALUES (?, ?, ?, ?, ?, ?)`,
         [
-          this.runtime.newId("import-rollback"),
+          rollbackRecordId,
           receiptId,
           normalizedReason,
           revertedExecutionCount,
@@ -3165,8 +3308,551 @@ export class SqliteJournalStore implements JournalStore {
           nowMs,
         ],
       );
+      if (rollbackInserted.changes !== 1) {
+        throw new Error("Import rollback audit insertion did not affect exactly one row.");
+      }
+      // Post-write, pre-commit: the stored audit count equals the
+      // independently derived exclusive-active set, and every exact-receipt
+      // execution is now void or still covered by another active committed
+      // receipt. Any mismatch rolls the transaction back.
+      const auditRows = await this.database.query<SqlRow>(
+        `SELECT reverted_execution_count FROM import_rollbacks
+          WHERE import_receipt_id = ?`,
+        [receiptId],
+      );
+      if (
+        auditRows.length !== 1
+        || requireSafeInteger(auditRows[0] as SqlRow, "reverted_execution_count")
+          !== rollbackFacts.filter(
+            (fact) => fact.isVoid === 0 && fact.hasOtherActiveReceipt === 0,
+          ).length
+      ) {
+        throw new Error("Import rollback audit count does not match the exact reverted set.");
+      }
+      if (!(await this.rollbackTerminalCoverageHolds(receiptId, {
+        rollbackId: rollbackRecordId,
+        rollbackAtMs: String(nowMs),
+        rollbackReason: normalizedReason,
+      }))) {
+        throw new Error("Import rollback failed its exact terminal coverage proof.");
+      }
+      return "rolled-back" as const;
     });
-    return this.loadWithinConnection();
+    const ledger = await this.loadWithinConnection();
+    // Both outcomes are terminal: the result ledger must contain exactly one
+    // requested receipt and it must be rolled back. Anything else is an
+    // unknown outcome, never a false success.
+    const receiptMatches = ledger.imports.filter((receipt) => receipt.id === receiptId);
+    if (
+      receiptMatches.length !== 1
+      || receiptMatches[0]?.rolledBackAtUs === null
+      || receiptMatches[0]?.rolledBackAtUs === undefined
+    ) {
+      throw new Error("Import rollback result ledger is incoherent with the requested receipt.");
+    }
+    return Object.freeze({
+      outcome,
+      receiptId,
+      ledger,
+    });
+  }
+
+  /**
+   * Read the complete linked execution set twice through deliberately
+   * different SQL/alias shapes. Query results are only evidence after both
+   * independently derived, fully bound row sets agree exactly.
+   */
+  private async readAndBindRollbackExecutionFacts(
+    receiptId: string,
+  ): Promise<readonly RollbackExecutionFact[]> {
+    const primaryRows = await this.database.query<SqlRow>(
+      `SELECT /* rollback-coverage */ DISTINCT
+              target.id AS receipt_id,
+              target.batch_id AS receipt_batch_id,
+              occurrence.import_batch_id AS occurrence_batch_id,
+              occurrence.execution_id AS occurrence_execution_id,
+              execution.id AS execution_id,
+              head.execution_id AS head_execution_id,
+              head.execution_version_id AS head_version_id,
+              current.execution_id AS current_execution_id,
+              current.id AS current_version_id,
+              current.version_number, current.side, current.position_effect,
+              current.quantity_text, current.price_text, current.quote_currency_code,
+              CAST(current.executed_at_us AS TEXT) AS executed_at_us_text,
+              current.version_sha256, current.is_void,
+              CASE WHEN EXISTS (
+                SELECT 1
+                  FROM import_execution_occurrences AS covering_occurrence
+                  JOIN import_receipts AS covering_receipt
+                    ON covering_receipt.batch_id = covering_occurrence.import_batch_id
+                  LEFT JOIN import_rollbacks AS covering_rollback
+                    ON covering_rollback.import_receipt_id = covering_receipt.id
+                 WHERE covering_occurrence.execution_id = execution.id
+                   AND covering_receipt.id <> target.id
+                   AND covering_receipt.outcome = 'committed'
+                   AND covering_rollback.id IS NULL
+              ) THEN 1 ELSE 0 END AS has_other_active_receipt
+         FROM import_receipts AS target
+         JOIN import_execution_occurrences AS occurrence
+           ON occurrence.import_batch_id = target.batch_id
+         JOIN executions AS execution ON execution.id = occurrence.execution_id
+         JOIN execution_heads AS head ON head.execution_id = execution.id
+         JOIN execution_versions AS current ON current.id = head.execution_version_id
+        WHERE target.id = ? AND target.outcome = 'committed'
+        ORDER BY execution.id`,
+      [receiptId],
+    );
+    const independentRows = await this.database.query<SqlRow>(
+      `SELECT /* exact-terminal-heads */ DISTINCT
+              owner.id AS owner_id,
+              owner.batch_id AS owner_batch,
+              link.import_batch_id AS linked_batch,
+              link.execution_id AS linked_execution,
+              pointer.execution_id AS pointer_execution,
+              pointer.execution_version_id AS pointer_version,
+              version.execution_id AS version_execution,
+              version.id AS version_id,
+              version.version_number AS payload_version,
+              version.side AS payload_side,
+              version.position_effect AS payload_position_effect,
+              version.quantity_text AS payload_quantity,
+              version.price_text AS payload_price,
+              version.quote_currency_code AS payload_currency,
+              CAST(version.executed_at_us AS TEXT) AS payload_executed_at,
+              version.version_sha256 AS payload_sha256,
+              version.is_void AS payload_is_void,
+              CASE WHEN EXISTS (
+                SELECT 1
+                  FROM import_receipts AS other_owner
+                  JOIN import_execution_occurrences AS other_link
+                    ON other_link.import_batch_id = other_owner.batch_id
+                  LEFT JOIN import_rollbacks AS other_rollback
+                    ON other_rollback.import_receipt_id = other_owner.id
+                 WHERE other_link.execution_id = link.execution_id
+                   AND other_owner.id <> owner.id
+                   AND other_owner.outcome = 'committed'
+                   AND other_rollback.import_receipt_id IS NULL
+              ) THEN 1 ELSE 0 END AS overlapping_active_receipt
+         FROM import_execution_occurrences AS link
+         JOIN import_receipts AS owner ON owner.batch_id = link.import_batch_id
+         JOIN execution_heads AS pointer ON pointer.execution_id = link.execution_id
+         JOIN execution_versions AS version
+           ON version.id = pointer.execution_version_id
+          AND version.execution_id = pointer.execution_id
+        WHERE owner.id = ? AND owner.outcome = 'committed'
+        ORDER BY pointer.execution_id`,
+      [receiptId],
+    );
+
+    const validate = (facts: readonly RollbackExecutionFact[]): readonly RollbackExecutionFact[] => {
+      const sorted = [...facts].sort((left, right) => stableCompare(
+        left.executionId,
+        right.executionId,
+      ));
+      for (let index = 0; index < sorted.length; index += 1) {
+        const fact = sorted[index] as RollbackExecutionFact;
+        if (
+          fact.receiptId !== receiptId
+          || fact.receiptBatchId !== fact.occurrenceBatchId
+          || fact.occurrenceExecutionId !== fact.executionId
+          || fact.headExecutionId !== fact.executionId
+          || fact.currentExecutionId !== fact.executionId
+          || fact.headVersionId !== fact.currentVersionId
+          || (fact.isVoid !== 0 && fact.isVoid !== 1)
+          || (fact.hasOtherActiveReceipt !== 0 && fact.hasOtherActiveReceipt !== 1)
+        ) {
+          throw new Error("Import rollback execution facts crossed an exact binder.");
+        }
+        if (index > 0 && sorted[index - 1]?.executionId === fact.executionId) {
+          throw new Error("Import rollback execution facts returned a duplicate execution.");
+        }
+      }
+      return sorted;
+    };
+    const primary = validate(primaryRows.map((row) => ({
+      receiptId: requireText(row, "receipt_id"),
+      receiptBatchId: requireText(row, "receipt_batch_id"),
+      occurrenceBatchId: requireText(row, "occurrence_batch_id"),
+      occurrenceExecutionId: requireText(row, "occurrence_execution_id"),
+      executionId: requireText(row, "execution_id"),
+      headExecutionId: requireText(row, "head_execution_id"),
+      headVersionId: requireText(row, "head_version_id"),
+      currentExecutionId: requireText(row, "current_execution_id"),
+      currentVersionId: requireText(row, "current_version_id"),
+      versionNumber: requireSafeInteger(row, "version_number"),
+      side: requireText(row, "side"),
+      positionEffect: requireText(row, "position_effect"),
+      quantityText: requireText(row, "quantity_text"),
+      priceText: requireText(row, "price_text"),
+      quoteCurrencyCode: requireText(row, "quote_currency_code"),
+      executedAtUs: requireText(row, "executed_at_us_text"),
+      versionSha256: requireText(row, "version_sha256"),
+      isVoid: requireSafeInteger(row, "is_void"),
+      hasOtherActiveReceipt: requireSafeInteger(row, "has_other_active_receipt"),
+    })));
+    const independent = validate(independentRows.map((row) => {
+      const executionId = requireText(row, "linked_execution");
+      return {
+        receiptId: requireText(row, "owner_id"),
+        receiptBatchId: requireText(row, "owner_batch"),
+        occurrenceBatchId: requireText(row, "linked_batch"),
+        occurrenceExecutionId: executionId,
+        executionId,
+        headExecutionId: requireText(row, "pointer_execution"),
+        headVersionId: requireText(row, "pointer_version"),
+        currentExecutionId: requireText(row, "version_execution"),
+        currentVersionId: requireText(row, "version_id"),
+        versionNumber: requireSafeInteger(row, "payload_version"),
+        side: requireText(row, "payload_side"),
+        positionEffect: requireText(row, "payload_position_effect"),
+        quantityText: requireText(row, "payload_quantity"),
+        priceText: requireText(row, "payload_price"),
+        quoteCurrencyCode: requireText(row, "payload_currency"),
+        executedAtUs: requireText(row, "payload_executed_at"),
+        versionSha256: requireText(row, "payload_sha256"),
+        isVoid: requireSafeInteger(row, "payload_is_void"),
+        hasOtherActiveReceipt: requireSafeInteger(row, "overlapping_active_receipt"),
+      };
+    }));
+    if (canonicalJson(primary) !== canonicalJson(independent)) {
+      throw new Error("Import rollback execution facts failed independent exact rebinding.");
+    }
+    // Paired result sets can still omit the same execution. Bind their
+    // cardinality to the exact committed receipt/batch in SQLite through a
+    // logically inert write, so returned-row and aggregate-result faults
+    // cannot manufacture a complete set. The receipt must exist in this
+    // workspace even when the reported set is empty, and the statement must
+    // affect exactly that one workspace row. SqlDatabase transaction execution
+    // and its run-result cardinality are the trusted internal adapter boundary;
+    // a driver that coherently lies about both requires a broader store design.
+    const cardinalityBound = await this.database.run(
+      `UPDATE workspaces /* rollback-cardinality-sentinel */
+          SET updated_at_ms = updated_at_ms
+        WHERE id = ?
+          AND EXISTS (
+            SELECT 1
+              FROM import_receipts AS exact_receipt
+              JOIN import_batches AS exact_batch
+                ON exact_batch.id = exact_receipt.batch_id
+             WHERE exact_receipt.id = ?
+               AND exact_receipt.outcome = 'committed'
+               AND exact_batch.workspace_id = ?
+               AND exact_batch.workspace_id = workspaces.id
+               AND (
+                 SELECT COUNT(DISTINCT exact_link.execution_id)
+                   FROM import_execution_occurrences AS exact_link
+                  WHERE exact_link.import_batch_id = exact_batch.id
+                    AND exact_link.workspace_id = exact_batch.workspace_id
+               ) = ?
+          )`,
+      [WORKSPACE_ID, receiptId, WORKSPACE_ID, primary.length],
+    );
+    if (cardinalityBound.changes !== 1) {
+      throw new Error("Import rollback execution facts failed database-side cardinality binding.");
+    }
+    // The two bridge reads agreeing is necessary but not authoritative: a
+    // coordinated result fault could make both tell the same lie. Ground each
+    // canonical fact in SQLite itself. This self-assignment is logically inert,
+    // while changes===1 proves the exact receipt/link/head/current payload and
+    // the reported positive or negative coverage class against stored state.
+    for (const fact of primary) {
+      const bound = await this.database.run(
+        `UPDATE workspaces
+            SET updated_at_ms = updated_at_ms
+          WHERE id = ?
+            AND EXISTS (
+              SELECT 1
+                FROM import_receipts AS exact_receipt
+                JOIN import_execution_occurrences AS exact_link
+                  ON exact_link.import_batch_id = exact_receipt.batch_id
+                JOIN executions AS exact_execution
+                  ON exact_execution.id = exact_link.execution_id
+                JOIN execution_heads AS exact_head
+                  ON exact_head.execution_id = exact_execution.id
+                JOIN execution_versions AS exact_current
+                  ON exact_current.id = exact_head.execution_version_id
+                 AND exact_current.execution_id = exact_head.execution_id
+               WHERE exact_receipt.id = ?
+                 AND exact_receipt.outcome = 'committed'
+                 AND exact_receipt.batch_id = ?
+                 AND exact_link.import_batch_id = ?
+                 AND exact_link.execution_id = ?
+                 AND exact_execution.id = ?
+                 AND exact_execution.workspace_id = workspaces.id
+                 AND exact_head.execution_id = ?
+                 AND exact_head.workspace_id = workspaces.id
+                 AND exact_head.execution_version_id = ?
+                 AND exact_current.execution_id = ?
+                 AND exact_current.workspace_id = workspaces.id
+                 AND exact_current.id = ?
+                 AND exact_current.version_number = ?
+                 AND exact_current.side = ?
+                 AND exact_current.position_effect = ?
+                 AND exact_current.quantity_text = ?
+                 AND exact_current.price_text = ?
+                 AND exact_current.quote_currency_code = ?
+                 AND CAST(exact_current.executed_at_us AS TEXT) = ?
+                 AND exact_current.version_sha256 = ?
+                 AND exact_current.is_void = ?
+                 AND (
+                   (? = 1 AND EXISTS (
+                     SELECT 1
+                       FROM import_receipts AS covering_receipt
+                       JOIN import_execution_occurrences AS covering_link
+                         ON covering_link.import_batch_id = covering_receipt.batch_id
+                       LEFT JOIN import_rollbacks AS covering_rollback
+                         ON covering_rollback.import_receipt_id = covering_receipt.id
+                      WHERE covering_link.execution_id = exact_execution.id
+                        AND covering_receipt.id <> exact_receipt.id
+                        AND covering_receipt.outcome = 'committed'
+                        AND covering_rollback.id IS NULL
+                   ))
+                   OR
+                   (? = 0 AND NOT EXISTS (
+                     SELECT 1
+                       FROM import_receipts AS covering_receipt
+                       JOIN import_execution_occurrences AS covering_link
+                         ON covering_link.import_batch_id = covering_receipt.batch_id
+                       LEFT JOIN import_rollbacks AS covering_rollback
+                         ON covering_rollback.import_receipt_id = covering_receipt.id
+                      WHERE covering_link.execution_id = exact_execution.id
+                        AND covering_receipt.id <> exact_receipt.id
+                        AND covering_receipt.outcome = 'committed'
+                        AND covering_rollback.id IS NULL
+                   ))
+                 )
+            )`,
+        [
+          WORKSPACE_ID,
+          receiptId,
+          fact.receiptBatchId,
+          fact.occurrenceBatchId,
+          fact.occurrenceExecutionId,
+          fact.executionId,
+          fact.headExecutionId,
+          fact.headVersionId,
+          fact.currentExecutionId,
+          fact.currentVersionId,
+          fact.versionNumber,
+          fact.side,
+          fact.positionEffect,
+          fact.quantityText,
+          fact.priceText,
+          fact.quoteCurrencyCode,
+          fact.executedAtUs,
+          fact.versionSha256,
+          fact.isVoid,
+          fact.hasOtherActiveReceipt,
+          fact.hasOtherActiveReceipt,
+        ],
+      );
+      if (bound.changes !== 1) {
+        throw new Error("Import rollback execution facts failed database-side exact binding.");
+      }
+    }
+    return primary;
+  }
+
+  /**
+   * Terminal proof is a fresh dual read plus a third database-side predicate.
+   * For every exact linked execution, current.is_void is true exactly when no
+   * other active committed receipt covers that execution.
+   */
+  private async rollbackTerminalCoverageHolds(
+    receiptId: string,
+    terminal: {
+      readonly rollbackId: string;
+      readonly rollbackAtMs: string;
+      readonly rollbackReason: string;
+    },
+  ): Promise<boolean> {
+    // Query results may present a coherent terminal tuple that does not exist.
+    // Ground that tuple first through the trusted SqlDatabase write boundary:
+    // exactly one committed receipt in this workspace must own exactly one
+    // rollback row with the supplied immutable ID, time, and first reason.
+    const terminalTupleBound = await this.database.run(
+      `UPDATE workspaces /* rollback-terminal-tuple-sentinel */
+          SET updated_at_ms = updated_at_ms
+        WHERE id = ?
+          AND (
+            SELECT COUNT(*)
+              FROM import_receipts AS exact_receipt
+              JOIN import_batches AS exact_batch
+                ON exact_batch.id = exact_receipt.batch_id
+              JOIN import_rollbacks AS exact_rollback
+                ON exact_rollback.import_receipt_id = exact_receipt.id
+             WHERE exact_receipt.id = ?
+               AND exact_receipt.outcome = 'committed'
+               AND exact_batch.workspace_id = ?
+               AND exact_batch.workspace_id = workspaces.id
+               AND exact_rollback.id = ?
+               AND CAST(exact_rollback.recorded_at_ms AS TEXT) = ?
+               AND exact_rollback.reason = ?
+          ) = 1`,
+      [
+        WORKSPACE_ID,
+        receiptId,
+        WORKSPACE_ID,
+        terminal.rollbackId,
+        terminal.rollbackAtMs,
+        terminal.rollbackReason,
+      ],
+    );
+    if (terminalTupleBound.changes !== 1) return false;
+    let facts: readonly RollbackExecutionFact[];
+    try {
+      facts = await this.readAndBindRollbackExecutionFacts(receiptId);
+    } catch (error) {
+      if (
+        error instanceof Error
+        && error.message.startsWith("Import rollback execution facts")
+      ) {
+        return false;
+      }
+      throw error;
+    }
+    const summaryRows = await this.database.query<SqlRow>(
+      `SELECT /* exact-terminal-predicate */
+              (
+                SELECT COUNT(*)
+                  FROM import_receipts AS terminal_receipt
+                  JOIN import_rollbacks AS terminal_rollback
+                    ON terminal_rollback.import_receipt_id = terminal_receipt.id
+                 WHERE terminal_receipt.id = ?
+                   AND terminal_receipt.outcome = 'committed'
+                   AND terminal_rollback.id = ?
+                   AND CAST(terminal_rollback.recorded_at_ms AS TEXT) = ?
+                   AND terminal_rollback.reason = ?
+              ) AS terminal_count,
+              (
+                SELECT COUNT(DISTINCT linked.execution_id)
+                  FROM import_receipts AS exact_receipt
+                  JOIN import_execution_occurrences AS linked
+                    ON linked.import_batch_id = exact_receipt.batch_id
+                 WHERE exact_receipt.id = ?
+                   AND exact_receipt.outcome = 'committed'
+              ) AS linked_count,
+              (
+                SELECT COUNT(DISTINCT linked.execution_id)
+                  FROM import_receipts AS exact_receipt
+                  JOIN import_execution_occurrences AS linked
+                    ON linked.import_batch_id = exact_receipt.batch_id
+                 WHERE exact_receipt.id = ?
+                   AND exact_receipt.outcome = 'committed'
+                   AND NOT EXISTS (
+                     SELECT 1
+                       FROM execution_heads AS exact_head
+                       JOIN execution_versions AS exact_current
+                         ON exact_current.id = exact_head.execution_version_id
+                        AND exact_current.execution_id = exact_head.execution_id
+                      WHERE exact_head.execution_id = linked.execution_id
+                        AND exact_current.is_void = CASE WHEN EXISTS (
+                          SELECT 1
+                            FROM import_receipts AS other_receipt
+                            JOIN import_execution_occurrences AS other_link
+                              ON other_link.import_batch_id = other_receipt.batch_id
+                            LEFT JOIN import_rollbacks AS other_rollback
+                              ON other_rollback.import_receipt_id = other_receipt.id
+                           WHERE other_link.execution_id = linked.execution_id
+                             AND other_receipt.id <> exact_receipt.id
+                             AND other_receipt.outcome = 'committed'
+                             AND other_rollback.id IS NULL
+                        ) THEN 0 ELSE 1 END
+                   )
+              ) AS violation_count`,
+      [
+        receiptId,
+        terminal.rollbackId,
+        terminal.rollbackAtMs,
+        terminal.rollbackReason,
+        receiptId,
+        receiptId,
+      ],
+    );
+    if (summaryRows.length !== 1 || facts.length === 0) return false;
+    const summary = summaryRows[0] as SqlRow;
+    return requireSafeInteger(summary, "terminal_count") === 1
+      && requireSafeInteger(summary, "linked_count") === facts.length
+      && requireSafeInteger(summary, "violation_count") === 0
+      && facts.every((fact) => (
+        fact.isVoid === (fact.hasOtherActiveReceipt === 1 ? 0 : 1)
+      ));
+  }
+
+  async loadImportRollbackEvidence(
+    receiptId: string,
+  ): Promise<JournalImportRollbackEvidence | null> {
+    return this.withRegularStoreOperation(async () => {
+      this.assertOpen();
+      await this.verifySchema();
+      return this.database.transaction(async () => {
+        const rows = await this.database.query<SqlRow>(
+          `SELECT receipt.id, batch.account_id, account.name AS account_name,
+                  batch.source_name,
+                  CAST(receipt.recorded_at_ms AS TEXT) AS recorded_at_ms_text,
+                  receipt.source_row_count, receipt.accepted_row_count,
+                  receipt.rejected_row_count, receipt.skipped_row_count,
+                  receipt.warning_count, receipt.execution_version_count,
+                  rollback.id AS rollback_id,
+                  CAST(rollback.recorded_at_ms AS TEXT) AS rollback_at_ms_text,
+                  rollback.reason AS rollback_reason
+             FROM import_receipts AS receipt
+             JOIN import_batches AS batch ON batch.id = receipt.batch_id
+             JOIN accounts AS account ON account.id = batch.account_id
+             LEFT JOIN import_rollbacks AS rollback ON rollback.import_receipt_id = receipt.id
+            WHERE receipt.id = ? AND receipt.outcome = 'committed'
+            LIMIT 1`,
+          [receiptId],
+        );
+        if (rows.length !== 1) return null;
+        const row = rows[0] as SqlRow;
+        const rollbackId = requireNullableText(row, "rollback_id");
+        const rollbackMs = requireNullableText(row, "rollback_at_ms_text");
+        const rollbackReason = requireNullableText(row, "rollback_reason");
+        const terminalParts = [rollbackId, rollbackMs, rollbackReason].filter(
+          (part) => part !== null,
+        ).length;
+        if (terminalParts !== 0 && terminalParts !== 3) return null;
+        const rolledBack = terminalParts === 3;
+        const receipt: JournalImportReceipt = {
+          id: requireText(row, "id"),
+          accountId: requireText(row, "account_id"),
+          accountName: requireText(row, "account_name"),
+          sourceName: requireText(row, "source_name"),
+          importedAtUs: `${requireText(row, "recorded_at_ms_text")}000`,
+          sourceRows: requireSafeInteger(row, "source_row_count"),
+          acceptedRows: requireSafeInteger(row, "accepted_row_count"),
+          rejectedRows: requireSafeInteger(row, "rejected_row_count"),
+          skippedRows: requireSafeInteger(row, "skipped_row_count"),
+          warningCount: requireSafeInteger(row, "warning_count"),
+          executionCount: requireSafeInteger(row, "execution_version_count"),
+          rolledBackAtUs: rollbackMs === null ? null : `${rollbackMs}000`,
+        };
+        const ledger = await this.loadWithinConnection();
+        const projected = ledger.imports.filter(
+          (candidate) => candidate.id === receiptId,
+        );
+        if (
+          projected.length !== 1
+          || canonicalJson(projected[0]) !== canonicalJson(receipt)
+        ) {
+          return null;
+        }
+        if (rolledBack && !(await this.rollbackTerminalCoverageHolds(receiptId, {
+          rollbackId: rollbackId as string,
+          rollbackAtMs: rollbackMs as string,
+          rollbackReason: rollbackReason as string,
+        }))) {
+          return null;
+        }
+        return Object.freeze({
+          state: rolledBack ? "rolled-back" as const : "active" as const,
+          receiptId,
+          reason: rolledBack ? rollbackReason : null,
+          ledger,
+        });
+      });
+    });
   }
 
   async close(): Promise<void> {

@@ -213,14 +213,14 @@ describe("active-head void/rollback report exclusion", () => {
       committed.receipt.id,
       "Void receipt so reports cannot publish inactive heads",
     );
-    expect(afterRollback.executions).toHaveLength(0);
+    expect(afterRollback.ledger.executions).toHaveLength(0);
     const afterProjection = assertActiveHeadProjectionIntegrity(
-      ledgerExecutions(afterRollback),
+      ledgerExecutions(afterRollback.ledger),
     );
     expect(afterProjection.trades).toHaveLength(0);
     expect(afterProjection.moneyTotals).toEqual([]);
 
-    const afterWorkspace = workspaceSnapshotFromLedger(afterRollback);
+    const afterWorkspace = workspaceSnapshotFromLedger(afterRollback.ledger);
     const afterSubjects = afterWorkspace.trades.map((trade) => trade.tradeSubjectId);
     expect(afterSubjects).toEqual([]);
     const afterPublished = allGovernedReportSubjects(afterWorkspace);
@@ -356,9 +356,9 @@ describe("active-head void/rollback report exclusion", () => {
       closeCommit.receipt.id,
       "Remove close fill; keep open partial active head",
     );
-    expect(afterCloseRollback.executions).toHaveLength(2);
+    expect(afterCloseRollback.ledger.executions).toHaveLength(2);
     const reopened = assertActiveHeadProjectionIntegrity(
-      ledgerExecutions(afterCloseRollback),
+      ledgerExecutions(afterCloseRollback.ledger),
     );
     expect(reopened.trades).toHaveLength(1);
     expect(reopened.trades[0]).toMatchObject({
@@ -369,7 +369,7 @@ describe("active-head void/rollback report exclusion", () => {
     });
     expect(reopened.moneyTotals[0]?.netPnl).toBe("38.6");
 
-    const reopenedWorkspace = workspaceSnapshotFromLedger(afterCloseRollback);
+    const reopenedWorkspace = workspaceSnapshotFromLedger(afterCloseRollback.ledger);
     expect(reopenedWorkspace.trades).toHaveLength(1);
     expect(reopenedWorkspace.trades[0]).toMatchObject({
       status: "open",
@@ -485,8 +485,8 @@ describe("active-head void/rollback report exclusion", () => {
       );
       if (closed.outcome !== "committed") throw new Error("close");
       const afterVoid = await store.rollbackImport(closed.receipt.id, "void close");
-      const projection = assertActiveHeadProjectionIntegrity(ledgerExecutions(afterVoid));
-      const workspace = workspaceSnapshotFromLedger(afterVoid);
+      const projection = assertActiveHeadProjectionIntegrity(ledgerExecutions(afterVoid.ledger));
+      const workspace = workspaceSnapshotFromLedger(afterVoid.ledger);
       const published = allGovernedReportSubjects(workspace);
       return {
         tradeCount: projection.trades.length,

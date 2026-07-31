@@ -1601,6 +1601,23 @@ describe("browser session user-data restore", () => {
       expect(migrated.archive.reportSha256).toBe(v3Artifact.archive.reportSha256);
       expect(migrated.archive.summary).toEqual(v3Summary);
 
+      // A legacy null reason is explicit unknown: terminal replay is accepted
+      // without ever backfilling the stored reason.
+      const legacyReplay = await destination.rollbackImport(
+        rolledBackReceipt.id,
+        "A later replay reason never backfills",
+      );
+      expect(legacyReplay.outcome).toBe("already-rolled-back");
+      const legacyEvidence = await destination.loadImportRollbackEvidence(
+        rolledBackReceipt.id,
+      );
+      expect(legacyEvidence?.state).toBe("rolled-back");
+      expect(legacyEvidence?.reason).toBeNull();
+      const replayedPayload = (
+        (await destination.exportUserData()).archive.payload.data
+      ) as unknown as SessionJournalPayload;
+      expect(replayedPayload.rollbackReasons).toEqual([[rolledBackReceipt.id, null]]);
+
       const falseOriginalClaims = [
         rebuild(v3Artifact.archive, { stateSha256: "0".repeat(64) }),
         rebuild(v3Artifact.archive, { reportSha256: "0".repeat(64) }),
@@ -1644,9 +1661,13 @@ describe("browser session user-data restore", () => {
       const payload = structuredClone(
         artifact.archive.payload.data,
       ) as unknown as SessionJournalPayload;
+      const reasonByReceiptId = new Map([
+        [first.receipt.id, "First import used the wrong account"],
+        [second.receipt.id, "Second import duplicated history"],
+      ]);
       const expectedReasons = [first.receipt.id, second.receipt.id]
         .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-        .map((receiptId) => [receiptId, null] as const);
+        .map((receiptId) => [receiptId, reasonByReceiptId.get(receiptId) ?? null] as const);
       expect(payload.rollbackReasons).toEqual(expectedReasons);
 
       const tamperedContents = (
@@ -1706,6 +1727,24 @@ describe("browser session user-data restore", () => {
       ]);
       expect(roundTrip.archive.reportSha256).toBe(artifact.archive.reportSha256);
       expect(roundTrip.archive.summary).toEqual(artifact.archive.summary);
+
+      // The restored recorded reason is the terminal identity: a replay with
+      // a different reason is already-rolled-back and changes nothing.
+      const restoredEvidence = await destination.loadImportRollbackEvidence(firstEntry[0]);
+      expect(restoredEvidence?.state).toBe("rolled-back");
+      expect(restoredEvidence?.reason).toBe(recordedReason);
+      const replay = await destination.rollbackImport(
+        firstEntry[0],
+        "A different replay reason",
+      );
+      expect(replay.outcome).toBe("already-rolled-back");
+      const replayPayload = (
+        (await destination.exportUserData()).archive.payload.data
+      ) as unknown as SessionJournalPayload;
+      expect(replayPayload.rollbackReasons).toEqual([
+        [firstEntry[0], recordedReason],
+        secondEntry,
+      ]);
     } finally {
       await store.close();
       await destination.close();

@@ -18,6 +18,8 @@ import type {
   CsvImportCommitEvidence,
   CsvImportCommitResult,
   DailyJournalCommitResult,
+  ImportRollbackResult,
+  JournalImportRollbackEvidence,
   JournalPlaybookDefinitionRecord,
   PlaybookDefinitionCommitResult,
   JournalRestoreCommitResult,
@@ -28,6 +30,7 @@ import type {
 import {
   JournalDailyEntryError,
   JournalImportError,
+  JournalImportRollbackError,
   JournalManualExecutionError,
   JournalRestoreError,
   JournalTradeReviewError,
@@ -36,6 +39,8 @@ import {
   CsvImportCommitStatusUncertainError,
   CsvImportRolledBackError,
   DailyJournalCommitStatusUncertainError,
+  ImportRollbackNotCommittedError,
+  ImportRollbackStatusUncertainError,
   JournalApplication,
   JournalRestoreCommitStatusUncertainError,
   ManualExecutionCommitStatusUncertainError,
@@ -840,6 +845,416 @@ describe("JournalApplication CSV import recovery", () => {
       expect(store.commitCalls).toBe(1);
       expect(store.evidenceCalls).toBe(0);
       expect((await store.load()).imports).toHaveLength(0);
+    } finally {
+      await application.close();
+    }
+  });
+});
+
+describe("JournalApplication import rollback recovery", () => {
+  const csvImportCommand = (): PreparedCsvImport => prepareCsvImport({
+    rawInput: "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+      + "csv-1,AAPL,BUY,1,100,0,USD,2026-07-01T14:30:00Z",
+    sourceName: "fills.csv",
+    accountName: "Primary brokerage",
+    timeZone: "UTC",
+    defaultCurrency: "USD",
+  });
+  const rollbackReason = "User confirmed rollback from the import history.";
+
+  class CountingRollbackStore extends SessionJournalStore {
+    rollbackCalls = 0;
+    evidenceCalls = 0;
+    readonly rollbackAttempts: Array<{
+      readonly receiptId: string;
+      readonly reason: string;
+    }> = [];
+    override async rollbackImport(
+      receiptId: string,
+      reason: string,
+    ): Promise<ImportRollbackResult> {
+      this.rollbackCalls += 1;
+      this.rollbackAttempts.push({ receiptId, reason });
+      return super.rollbackImport(receiptId, reason);
+    }
+    override async loadImportRollbackEvidence(
+      receiptId: string,
+    ): Promise<JournalImportRollbackEvidence | null> {
+      this.evidenceCalls += 1;
+      return super.loadImportRollbackEvidence(receiptId);
+    }
+  }
+
+  it("reconciles one exact terminal rollback when every response is lost", async () => {
+    class LostRollbackResponseStore extends CountingRollbackStore {
+      override async rollbackImport(
+        receiptId: string,
+        reason: string,
+      ): Promise<ImportRollbackResult> {
+        const result = await super.rollbackImport(receiptId, reason);
+        if (this.rollbackCalls === 1) {
+          throw new Error("Native bridge response was lost.");
+        }
+        return result;
+      }
+    }
+    const store = new LostRollbackResponseStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const committed = await store.commitCsvImport(csvImportCommand());
+      const recovered = await application.rollbackImportSafely(
+        committed.receipt.id,
+        rollbackReason,
+      );
+      expect(recovered.outcome).toBe("already-rolled-back");
+      expect(recovered.receiptId).toBe(committed.receipt.id);
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(0);
+      expect(store.rollbackAttempts).toEqual([
+        { receiptId: committed.receipt.id, reason: rollbackReason },
+        { receiptId: committed.receipt.id, reason: rollbackReason },
+      ]);
+      expect(recovered.snapshot.importHistory).toEqual([
+        expect.objectContaining({ receiptId: committed.receipt.id, rolledBack: true }),
+      ]);
+      expect(recovered.snapshot.trades).toEqual([]);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("retries the exact same rollback once after an unknown pre-commit failure", async () => {
+    class PreCommitFlakyRollbackStore extends CountingRollbackStore {
+      override async rollbackImport(
+        receiptId: string,
+        reason: string,
+      ): Promise<ImportRollbackResult> {
+        if (this.rollbackCalls === 0) {
+          this.rollbackCalls += 1;
+          this.rollbackAttempts.push({ receiptId, reason });
+          throw new Error("Native bridge is unavailable.");
+        }
+        return super.rollbackImport(receiptId, reason);
+      }
+    }
+    const store = new PreCommitFlakyRollbackStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const committed = await store.commitCsvImport(csvImportCommand());
+      const result = await application.rollbackImportSafely(committed.receipt.id, rollbackReason);
+      expect(result.outcome).toBe("rolled-back");
+      expect(result.receiptId).toBe(committed.receipt.id);
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(0);
+      expect(store.rollbackAttempts).toEqual([
+        { receiptId: committed.receipt.id, reason: rollbackReason },
+        { receiptId: committed.receipt.id, reason: rollbackReason },
+      ]);
+      expect(result.snapshot.importHistory[0]?.rolledBack).toBe(true);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("escapes a deterministic rollback error after exactly one call without evidence", async () => {
+    const store = new CountingRollbackStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      await expect(application.rollbackImportSafely("session-receipt:missing", rollbackReason))
+        .rejects.toMatchObject({
+          name: "JournalImportRollbackError",
+          conflict: { code: "receipt_not_found" },
+        });
+      expect(store.rollbackCalls).toBe(1);
+      expect(store.evidenceCalls).toBe(0);
+
+      const committed = await store.commitCsvImport(csvImportCommand());
+      await expect(application.rollbackImportSafely(committed.receipt.id, "ab"))
+        .rejects.toMatchObject({
+          name: "JournalImportRollbackError",
+          conflict: { code: "invalid_reason" },
+        });
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(0);
+      expect((await store.load()).imports[0]?.rolledBackAtUs).toBeNull();
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("runs exact evidence when a generic failure precedes a domain error", async () => {
+    class FlakyThenConflictRollbackStore extends CountingRollbackStore {
+      override async rollbackImport(
+        receiptId: string,
+        reason: string,
+      ): Promise<ImportRollbackResult> {
+        this.rollbackCalls += 1;
+        this.rollbackAttempts.push({ receiptId, reason });
+        if (this.rollbackCalls === 1) throw new Error("Native bridge is unavailable.");
+        throw new JournalImportRollbackError({
+          code: "invalid_reason",
+          message: "Rollback reason must contain 3-500 characters.",
+        });
+      }
+    }
+    const store = new FlakyThenConflictRollbackStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const committed = await store.commitCsvImport(csvImportCommand());
+      // The later domain error is not false proof of non-commit: coherent
+      // evidence proves the receipt is still active, a known non-commit.
+      await expect(application.rollbackImportSafely(committed.receipt.id, rollbackReason))
+        .rejects.toBeInstanceOf(ImportRollbackNotCommittedError);
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+      expect((await store.load()).imports[0]?.rolledBackAtUs).toBeNull();
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("returns typed uncertainty after two unknown outcomes and absent evidence", async () => {
+    class AbsentEvidenceRollbackStore extends CountingRollbackStore {
+      override async rollbackImport(
+        receiptId: string,
+        reason: string,
+      ): Promise<ImportRollbackResult> {
+        this.rollbackCalls += 1;
+        this.rollbackAttempts.push({ receiptId, reason });
+        throw new Error("Native bridge is unavailable.");
+      }
+    }
+    const store = new AbsentEvidenceRollbackStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      await expect(application.rollbackImportSafely("session-receipt:missing", rollbackReason))
+        .rejects.toBeInstanceOf(ImportRollbackStatusUncertainError);
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("returns typed uncertainty when the evidence read fails, without leaking detail", async () => {
+    class EvidenceFailureRollbackStore extends CountingRollbackStore {
+      override async rollbackImport(
+        receiptId: string,
+        reason: string,
+      ): Promise<ImportRollbackResult> {
+        this.rollbackCalls += 1;
+        this.rollbackAttempts.push({ receiptId, reason });
+        throw new Error("Native bridge is unavailable.");
+      }
+      override async loadImportRollbackEvidence(): Promise<never> {
+        this.evidenceCalls += 1;
+        throw new Error("/private/journals/kevin.db injected evidence failure");
+      }
+    }
+    const store = new EvidenceFailureRollbackStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const committed = await store.commitCsvImport(csvImportCommand());
+      const failure = await application.rollbackImportSafely(committed.receipt.id, rollbackReason)
+        .then(
+          () => {
+            throw new Error("Expected typed uncertainty.");
+          },
+          (error: unknown) => error,
+        );
+      expect(failure).toBeInstanceOf(ImportRollbackStatusUncertainError);
+      expect((failure as Error).message).toBe(
+        "Hermes could not confirm whether this import was rolled back."
+          + " Do not roll it back again; check the status of this exact receipt.",
+      );
+      expect((failure as Error).message).not.toContain("kevin.db");
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+      expect((await store.load()).imports[0]?.rolledBackAtUs).toBeNull();
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("synthesizes already-rolled-back only from proven terminal evidence", async () => {
+    class UnavailableRollbackStore extends CountingRollbackStore {
+      override async rollbackImport(
+        receiptId: string,
+        reason: string,
+      ): Promise<ImportRollbackResult> {
+        this.rollbackCalls += 1;
+        this.rollbackAttempts.push({ receiptId, reason });
+        throw new Error("Native bridge is unavailable.");
+      }
+    }
+    const store = new UnavailableRollbackStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const committed = await store.commitCsvImport(csvImportCommand());
+      await CountingRollbackStore.prototype.rollbackImport.call(
+        store,
+        committed.receipt.id,
+        rollbackReason,
+      );
+      store.rollbackCalls = 0;
+      store.rollbackAttempts.length = 0;
+
+      const recovered = await application.rollbackImportSafely(
+        committed.receipt.id,
+        "A different replay reason is never stored",
+      );
+      expect(recovered.outcome).toBe("already-rolled-back");
+      expect(recovered.receiptId).toBe(committed.receipt.id);
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+      expect(recovered.snapshot.importHistory).toEqual([
+        expect.objectContaining({ receiptId: committed.receipt.id, rolledBack: true }),
+      ]);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("treats a mismatched or malformed direct result as unknown and reconciles", async () => {
+    class ForgedResultStore extends CountingRollbackStore {
+      override async rollbackImport(
+        receiptId: string,
+        reason: string,
+      ): Promise<ImportRollbackResult> {
+        this.rollbackCalls += 1;
+        this.rollbackAttempts.push({ receiptId, reason });
+        const real = await SessionJournalStore.prototype.rollbackImport.call(
+          this,
+          receiptId,
+          reason,
+        );
+        if (this.rollbackCalls === 1) {
+          return { ...real, receiptId: "session-receipt:forged" };
+        }
+        return real;
+      }
+    }
+    const store = new ForgedResultStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const committed = await store.commitCsvImport(csvImportCommand());
+      // The first result claims a different receipt: an unknown outcome that
+      // is retried, never a success. The exact retry proves terminal state.
+      const recovered = await application.rollbackImportSafely(
+        committed.receipt.id,
+        rollbackReason,
+      );
+      expect(recovered.outcome).toBe("already-rolled-back");
+      expect(recovered.receiptId).toBe(committed.receipt.id);
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(0);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("treats a direct result with a wrong runtime outcome value as unknown", async () => {
+    class WrongOutcomeStore extends CountingRollbackStore {
+      override async rollbackImport(
+        receiptId: string,
+        reason: string,
+      ): Promise<ImportRollbackResult> {
+        this.rollbackCalls += 1;
+        this.rollbackAttempts.push({ receiptId, reason });
+        const real = await SessionJournalStore.prototype.rollbackImport.call(
+          this,
+          receiptId,
+          reason,
+        );
+        if (this.rollbackCalls === 1) {
+          return { ...real, outcome: "committed" } as unknown as ImportRollbackResult;
+        }
+        return real;
+      }
+    }
+    const store = new WrongOutcomeStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const committed = await store.commitCsvImport(csvImportCommand());
+      const recovered = await application.rollbackImportSafely(
+        committed.receipt.id,
+        rollbackReason,
+      );
+      expect(recovered.outcome).toBe("already-rolled-back");
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(0);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("rejects evidence for a different receipt as typed uncertainty", async () => {
+    class ForeignEvidenceStore extends CountingRollbackStore {
+      override async rollbackImport(
+        receiptId: string,
+        reason: string,
+      ): Promise<ImportRollbackResult> {
+        this.rollbackCalls += 1;
+        this.rollbackAttempts.push({ receiptId, reason });
+        throw new Error("Native bridge is unavailable.");
+      }
+      override async loadImportRollbackEvidence(
+        receiptId: string,
+      ): Promise<JournalImportRollbackEvidence | null> {
+        this.evidenceCalls += 1;
+        const real = await SessionJournalStore.prototype.loadImportRollbackEvidence.call(
+          this,
+          receiptId,
+        );
+        if (real === null) return null;
+        return { ...real, receiptId: "session-receipt:other" };
+      }
+    }
+    const store = new ForeignEvidenceStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const committed = await store.commitCsvImport(csvImportCommand());
+      await expect(application.rollbackImportSafely(committed.receipt.id, rollbackReason))
+        .rejects.toBeInstanceOf(ImportRollbackStatusUncertainError);
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+      expect((await store.load()).imports[0]?.rolledBackAtUs).toBeNull();
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("rejects terminal evidence whose ledger keeps the requested receipt active", async () => {
+    class IncoherentTerminalEvidenceStore extends CountingRollbackStore {
+      override async rollbackImport(
+        receiptId: string,
+        reason: string,
+      ): Promise<ImportRollbackResult> {
+        this.rollbackCalls += 1;
+        this.rollbackAttempts.push({ receiptId, reason });
+        throw new Error("Native bridge is unavailable.");
+      }
+      override async loadImportRollbackEvidence(
+        receiptId: string,
+      ): Promise<JournalImportRollbackEvidence | null> {
+        this.evidenceCalls += 1;
+        return {
+          state: "rolled-back",
+          receiptId,
+          reason: "Forged terminal claim",
+          ledger: await this.load(),
+        };
+      }
+    }
+    const store = new IncoherentTerminalEvidenceStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const committed = await store.commitCsvImport(csvImportCommand());
+      await expect(application.rollbackImportSafely(committed.receipt.id, rollbackReason))
+        .rejects.toBeInstanceOf(ImportRollbackStatusUncertainError);
+      expect(store.rollbackCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+      expect((await store.load()).imports[0]?.rolledBackAtUs).toBeNull();
     } finally {
       await application.close();
     }
