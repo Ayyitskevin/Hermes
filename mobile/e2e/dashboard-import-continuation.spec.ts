@@ -454,3 +454,346 @@ test("Dashboard routes a confirmed commit only to receipt recovery", async ({ pa
   ))).toBe("0");
   expect(await storageSnapshot(page)).toEqual(storageBeforeRecovery);
 });
+
+async function lostResponseRecoveryScenario(
+  page: Page,
+  options: { readonly seedFirstImport: boolean; readonly tamperDestination?: boolean },
+): Promise<void> {
+  await startEmptyJournal(page);
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  if (options.seedFirstImport) {
+    await importClosedSession(page, "first-session.csv");
+    await expect(page.getByText("first-session.csv", { exact: true }).first()).toBeVisible();
+  }
+
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    root.dataset.csvFileReads = "0";
+    const original = File.prototype.text;
+    File.prototype.text = function text(): Promise<string> {
+      root.dataset.csvFileReads = String(Number(root.dataset.csvFileReads ?? "0") + 1);
+      return original.call(this);
+    };
+  });
+
+  const csv = [
+    "execution_id,symbol,side,quantity,price,fee,currency,executed_at",
+    "lost-1,MSFT,BTO,1,200,0,USD,2026-07-19T14:30:00Z",
+    "lost-2,MSFT,STC,1,210,0,USD,2026-07-19T15:00:00Z",
+    "",
+  ].join("\r\n");
+  await page.locator("#import-file").setInputFiles({
+    name: "lost-response.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await page.locator("#import-account").fill("Primary brokerage");
+  await page.getByRole("button", { name: "Preview CSV" }).click();
+  await expect(page.getByRole("heading", { name: "Ready to import" })).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.dataset.csvFileReads)).toBe("1");
+
+  const privateDetail = "/private/journals/kevin.db injected csv transport failure";
+  await page.evaluate((detail) => {
+    const root = document.documentElement;
+    root.dataset.failCsvCommit = "1";
+    const mapDescriptor = Object.getOwnPropertyDescriptor(Map.prototype, "get");
+    const originalMapGet = mapDescriptor?.value as (
+      (this: Map<unknown, unknown>, key: unknown) => unknown
+    ) | undefined;
+    if (mapDescriptor === undefined || originalMapGet === undefined) {
+      throw new Error("Map.prototype.get is not instrumentable.");
+    }
+    Object.defineProperty(Map.prototype, "get", {
+      ...mapDescriptor,
+      value(this: Map<unknown, unknown>, key: unknown) {
+        if (
+          root.dataset.failCsvCommit === "1"
+          && typeof key === "string"
+          && /^[0-9a-f]{64}$/.test(key)
+          && (new Error().stack ?? "").includes("commitCsvImport")
+        ) {
+          throw new Error(detail);
+        }
+        return originalMapGet.call(this, key);
+      },
+    });
+  }, privateDetail);
+
+  // Locking is synchronous at commit start: within the same click, every
+  // fresh capture surface is already gone before the store round trip ends.
+  const inFlightState = await page.getByRole("button", { name: "Import 2 executions" })
+    .evaluate((element) => {
+      (element as HTMLButtonElement).click();
+      return {
+        file: document.querySelectorAll("#import-file").length,
+        account: document.querySelectorAll("#import-account").length,
+        timeZone: document.querySelectorAll("#import-time-zone").length,
+        currency: document.querySelectorAll("#import-currency").length,
+        preview: document.querySelectorAll("[data-import-preview-submit]").length,
+        commit: document.querySelectorAll("#commit-import").length,
+        manual: document.querySelectorAll("[data-manual-execution]").length,
+        history: document.querySelectorAll(".import-history-row").length,
+        rollback: document.querySelectorAll("[data-rollback-receipt]").length,
+        restore: document.querySelectorAll(".user-data-restore").length,
+        sizing: document.querySelectorAll("#sizing-form").length,
+        recovery: document.querySelectorAll("[data-import-commit-recovery]").length,
+      };
+    });
+  expect(inFlightState).toEqual({
+    file: 0,
+    account: 0,
+    timeZone: 0,
+    currency: 0,
+    preview: 0,
+    commit: 0,
+    manual: 0,
+    history: 0,
+    rollback: 0,
+    restore: 0,
+    sizing: 0,
+    recovery: 1,
+  });
+  const recovery = page.locator("[data-import-commit-recovery]");
+  await expect(recovery).toBeVisible();
+  await expect(recovery).toContainText("could not confirm whether this exact CSV import committed");
+  await expect(recovery).not.toContainText(privateDetail);
+
+  // Recovery-only More: no manual entry, no generic CSV controls, no rollback
+  // or restore mutation — only the bounded exact status action remains.
+  await expect(page.locator("#import-file")).toHaveCount(0);
+  await expect(page.locator("#import-account")).toHaveCount(0);
+  await expect(page.locator("#import-time-zone")).toHaveCount(0);
+  await expect(page.locator("#import-currency")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Preview CSV" })).toHaveCount(0);
+  await expect(page.locator("#commit-import")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Enter execution" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add execution" })).toHaveCount(0);
+  await expect(page.locator("[data-manual-capture-card]")).toHaveCount(0);
+  await expect(page.locator("[data-rollback-receipt]")).toHaveCount(0);
+  await expect(page.locator(".user-data-restore")).toHaveCount(0);
+  await expect(page.locator(".import-history-row")).toHaveCount(0);
+  await expect(page.locator("#sizing-form")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.dataset.csvFileReads)).toBe("1");
+
+  // Dashboard keeps a discoverable fail-closed recovery route, never ordinary
+  // capture, while status is unknown.
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  const dashboardRecovery = page.locator('[data-dashboard-import-continuation="commit-recovery"]');
+  await expect(dashboardRecovery).toBeVisible();
+  await expect(dashboardRecovery).toContainText(
+    "could not confirm whether this exact CSV import committed",
+  );
+  await expect(page.getByRole("button", { name: "Import latest session" })).toHaveCount(0);
+
+  if (options.tamperDestination === true) {
+    // An injected mutable surface makes the exact destination fail closed.
+    // The hook appends it as the recovery surface renders, so it survives
+    // until the structural destination check runs.
+    await page.evaluate(() => {
+      const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+      const getter = descriptor?.get;
+      const setter = descriptor?.set;
+      if (descriptor === undefined || getter === undefined || setter === undefined) {
+        throw new Error("Element.innerHTML is not instrumentable.");
+      }
+      Object.defineProperty(Element.prototype, "innerHTML", {
+        configurable: descriptor.configurable,
+        enumerable: descriptor.enumerable,
+        get: getter,
+        set(this: Element, value: string) {
+          setter.call(this, value);
+          if (!value.includes("data-import-commit-recovery")) {
+            return;
+          }
+          Object.defineProperty(Element.prototype, "innerHTML", descriptor);
+          const rogue = document.createElement("form");
+          rogue.id = "sizing-form";
+          this.append(rogue);
+        },
+      });
+    });
+    await dashboardRecovery.getByRole("button", { name: "Check import status" }).click();
+    await expect(page.locator("[data-dashboard-import-continuation-error]")).toContainText(
+      "could not safely open the exact import step",
+    );
+    expect(await page.evaluate(() => document.documentElement.dataset.csvFileReads)).toBe("1");
+    await page.evaluate(() => {
+      document.querySelector("#sizing-form")?.remove();
+    });
+    await dashboardRecovery.getByRole("button", { name: "Check import status" }).click();
+    await expect(recovery).toBeVisible();
+    await expect(page.locator("#route-announcer")).toContainText(
+      "Import status recovery opened",
+    );
+    // Return to Dashboard for the remaining shared flow.
+    await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  }
+
+  // A tampered trigger fails closed without reading or saving anything.
+  await page.evaluate(() => {
+    const button = document.querySelector<HTMLButtonElement>(
+      "[data-dashboard-import-action]",
+    );
+    if (button !== null) button.dataset.dashboardImportAction = "tampered";
+  });
+  await dashboardRecovery.getByRole("button", { name: "Check import status" }).click();
+  await expect(page.locator("[data-dashboard-import-continuation-error]")).toContainText(
+    "could not safely open the exact import step",
+  );
+  expect(await page.evaluate(() => document.documentElement.dataset.csvFileReads)).toBe("1");
+
+  // The intact route navigates only to the retained exact recovery card.
+  await dashboardRecovery.getByRole("button", { name: "Check import status" }).click();
+  await expect(recovery).toBeVisible();
+  await expect(page.locator("#import-file")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Enter execution" })).toHaveCount(0);
+  await expect(page.locator("#route-announcer")).toContainText(
+    "Import status recovery opened",
+  );
+  expect(await page.evaluate(() => document.documentElement.dataset.csvFileReads)).toBe("1");
+
+  // A retry with the failure still active stays uncertain and bounded.
+  await recovery.getByRole("button", { name: "Check import status" }).click();
+  await expect(recovery).toBeVisible();
+  await expect(recovery.getByRole("button", { name: "Check import status" })).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.dataset.csvFileReads)).toBe("1");
+
+  // With transport restored, the same frozen command commits exactly once.
+  await page.evaluate(() => {
+    document.documentElement.dataset.failCsvCommit = "0";
+  });
+  await recovery.getByRole("button", { name: "Check import status" }).click();
+  await expect(page.locator("#route-announcer")).toContainText("reversible receipt created");
+  await expect(page.getByRole("heading", { name: "More", exact: true })).toBeVisible();
+  await expect(page.locator("#import-file")).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Enter execution" })).toBeEnabled();
+  await expect(page.getByText("lost-response.csv", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Import history" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.dataset.csvFileReads)).toBe("1");
+}
+
+test("a lost import response locks capture to exact status recovery until reconciliation (nonempty journal)", async ({ page }) => {
+  await lostResponseRecoveryScenario(page, { seedFirstImport: true });
+});
+
+test("a lost import response locks capture to exact status recovery until reconciliation (empty journal)", async ({ page }) => {
+  await lostResponseRecoveryScenario(page, { seedFirstImport: false });
+});
+
+test("an injected mutable surface fails the recovery destination closed (empty journal)", async ({ page }) => {
+  await lostResponseRecoveryScenario(page, {
+    seedFirstImport: false,
+    tamperDestination: true,
+  });
+});
+
+test("a lock-render failure aborts the commit start with nothing written", async ({ page }) => {
+  await startEmptyJournal(page);
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  // A local (nonempty) journal makes the commit-start lock render call the
+  // instrumented projection path.
+  await importClosedSession(page, "first-session.csv");
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    root.dataset.csvFileReads = "0";
+    const original = File.prototype.text;
+    File.prototype.text = function text(): Promise<string> {
+      root.dataset.csvFileReads = String(Number(root.dataset.csvFileReads ?? "0") + 1);
+      return original.call(this);
+    };
+  });
+  const csv = [
+    "execution_id,symbol,side,quantity,price,fee,currency,executed_at",
+    "lost-1,MSFT,BTO,1,200,0,USD,2026-07-19T14:30:00Z",
+    "lost-2,MSFT,STC,1,210,0,USD,2026-07-19T15:00:00Z",
+    "",
+  ].join("\r\n");
+  await page.locator("#import-file").setInputFiles({
+    name: "lock-failure.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await page.locator("#import-account").fill("Primary brokerage");
+  await page.getByRole("button", { name: "Preview CSV" }).click();
+  await expect(page.getByRole("heading", { name: "Ready to import" })).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.dataset.csvFileReads)).toBe("1");
+
+  // One-shot projection fault: the commit-start lock render consumes it, so
+  // no store call may follow and ordinary capture must recover visibly.
+  await page.evaluate(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      Intl.DateTimeFormat.prototype,
+      "formatToParts",
+    );
+    const original = descriptor?.value as (
+      (this: Intl.DateTimeFormat, date?: Date | number) => Intl.DateTimeFormatPart[]
+    ) | undefined;
+    if (descriptor === undefined || original === undefined) {
+      throw new Error("Intl.DateTimeFormat.prototype.formatToParts is not instrumentable.");
+    }
+    Object.defineProperty(Intl.DateTimeFormat.prototype, "formatToParts", {
+      ...descriptor,
+      value(this: Intl.DateTimeFormat) {
+        Object.defineProperty(Intl.DateTimeFormat.prototype, "formatToParts", descriptor);
+        throw new Error("Injected lock-render projection failure.");
+      },
+    });
+  });
+
+  await page.getByRole("button", { name: "Import 2 executions" }).click();
+  const status = page.locator("#import-status");
+  await expect(status).toContainText("could not start safely");
+  await expect(status).toContainText("Nothing was written");
+  await expect(page.locator("[data-import-commit-recovery]")).toHaveCount(0);
+  await expect(page.locator("#import-file")).toBeEnabled();
+  await expect(page.getByText("lock-failure.csv", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("first-session.csv", { exact: true }).first()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.dataset.csvFileReads)).toBe("1");
+
+  // Ordinary capture retries after the known non-start.
+  await page.locator("#import-file").setInputFiles({
+    name: "lock-failure.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await page.locator("#import-account").fill("Primary brokerage");
+  await page.getByRole("button", { name: "Preview CSV" }).click();
+  await expect(page.getByRole("heading", { name: "Ready to import" })).toBeFocused();
+  await page.getByRole("button", { name: "Import 2 executions" }).click();
+  await expect(page.locator("#route-announcer")).toContainText("reversible receipt created");
+  expect(await page.evaluate(() => document.documentElement.dataset.csvFileReads)).toBe("2");
+});
+
+test("a deterministic import conflict restores ordinary capture with its message", async ({ page }) => {
+  await startEmptyJournal(page);
+  await page.getByRole("button", { name: "More", exact: true }).click();
+
+  const csvFor = (executionId: string, price: string) => [
+    "execution_id,symbol,side,quantity,price,fee,currency,executed_at",
+    `${executionId},AAPL,BTO,1,${price},0,USD,2026-07-18T14:30:00Z`,
+    "",
+  ].join("\r\n");
+  const importFile = async (name: string, contents: string) => {
+    await page.locator("#import-file").setInputFiles({
+      name,
+      mimeType: "text/csv",
+      buffer: Buffer.from(contents),
+    });
+    await page.locator("#import-account").fill("Primary brokerage");
+    await page.getByRole("button", { name: "Preview CSV" }).click();
+    await expect(page.getByRole("heading", { name: "Ready to import" })).toBeFocused();
+  };
+  await importFile("first.csv", csvFor("fill-1", "100"));
+  await page.getByRole("button", { name: "Import 1 execution" }).click();
+  await expect(page.locator("#route-announcer")).toContainText("reversible receipt created");
+
+  await importFile("conflict.csv", csvFor("fill-1", "101"));
+  await page.getByRole("button", { name: "Import 1 execution" }).click();
+  await expect(page.locator("[data-import-commit-recovery]")).toHaveCount(0);
+  await expect(page.locator("#import-status")).toContainText(
+    "conflicts with an existing execution",
+  );
+  await expect(page.locator("#import-file")).toBeEnabled();
+  await expect(page.locator("#import-account")).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Preview CSV" })).toBeEnabled();
+});

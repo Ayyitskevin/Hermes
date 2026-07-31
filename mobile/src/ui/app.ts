@@ -67,7 +67,11 @@ import {
   showDashboardImportContinuationFailure,
   type DashboardImportContinuation,
 } from "./dashboard-import-continuation";
-import { bindImportForm, importTool } from "./import-tool";
+import { bindImportForm, importTool, importToolRecovery } from "./import-tool";
+import type {
+  CsvCommitRecoveryController,
+  CsvCommitRecoveryState,
+} from "./import-tool";
 import {
   bindImportReceiptReviewActions,
   focusImportReceiptAfterRefresh,
@@ -520,15 +524,19 @@ function emptyDashboardView(snapshot: JournalWorkspaceSnapshot): string {
 }
 
 function dashboardImportRecoveryView(
-  continuation: Extract<DashboardImportContinuation, { readonly kind: "confirmed-recovery" }>,
+  continuation: Extract<
+    DashboardImportContinuation,
+    { readonly kind: "commit-recovery" | "confirmed-recovery" }
+  >,
 ): string {
+  const unconfirmed = continuation.kind === "commit-recovery";
   return `<section class="screen-stack" aria-labelledby="dashboard-title">
     <div class="screen-heading">
-      <div><p class="eyebrow">CSV RECEIPT · COMMIT CONFIRMED</p><h1 id="dashboard-title">Dashboard</h1></div>
+      <div><p class="eyebrow">${unconfirmed ? "CSV IMPORT · STATUS UNCONFIRMED" : "CSV RECEIPT · COMMIT CONFIRMED"}</p><h1 id="dashboard-title">Dashboard</h1></div>
       <span class="source-label">RECOVERY ONLY</span>
     </div>
     ${dashboardImportContinuationCard(continuation)}
-    <article class="card privacy-card"><p class="card-label">KNOWN COMMIT BOUNDARY</p><h2>Do not import the file again</h2><p>Hermes keeps new capture controls out of this stale workspace view until the exact saved receipt can rebuild its review continuation.</p></article>
+    <article class="card privacy-card"><p class="card-label">${unconfirmed ? "UNKNOWN COMMIT BOUNDARY" : "KNOWN COMMIT BOUNDARY"}</p><h2>Do not import the file again</h2><p>${unconfirmed ? "Hermes keeps new capture controls out of this view until the exact prepared import's status is known." : "Hermes keeps new capture controls out of this stale workspace view until the exact saved receipt can rebuild its review continuation."}</p></article>
   </section>`;
 }
 
@@ -538,7 +546,10 @@ function dashboardView(
   importContinuation: DashboardImportContinuation | null,
   closeoutContinuation: SessionCloseoutContinuation | null,
 ): string {
-  if (importContinuation?.kind === "confirmed-recovery") {
+  if (
+    importContinuation?.kind === "confirmed-recovery"
+    || importContinuation?.kind === "commit-recovery"
+  ) {
     return dashboardImportRecoveryView(importContinuation);
   }
   if (snapshot.provenance === "empty") return emptyDashboardView(snapshot);
@@ -738,15 +749,19 @@ function moreView(
   importReceiptReview: ImportReceiptReviewContinuation | null,
   importReceiptReviewPageStart: number,
   pendingImportReceiptReview: ImportReceiptReviewFailureContext | null,
+  csvCommitRecoveryPending: boolean,
 ): string {
   const activeHistory = snapshot.importHistory.filter((receipt) => !receipt.rolledBack);
   const confirmedImportRecovery = pendingImportReceiptReview?.origin === "confirmed-post-commit";
+  const captureLocked = confirmedImportRecovery || csvCommitRecoveryPending;
   return `<section class="screen-stack" aria-labelledby="more-title">
     <div class="screen-heading"><div><p class="eyebrow">DATA + TOOLS</p><h1 id="more-title">More</h1></div><span class="demo-badge">${modeLabel(snapshot)}</span></div>
-    ${snapshot.provenance === "demo" ? `<article class="card"><p class="card-label">FICTIONAL WORKSPACE</p><h2>Demo stays separate</h2><p>Manual entry and CSV import stay in your private journal; demo records are never written to the ledger.</p></article>` : confirmedImportRecovery ? "" : manualCaptureCard()}
-    ${snapshot.provenance === "demo" || confirmedImportRecovery ? "" : importTool(snapshot)}
-    ${confirmedImportRecovery ? "" : latestImportReceiptCard(snapshot)}
-    ${confirmedImportRecovery ? "" : importReceiptHistorySection(snapshot)}
+    ${snapshot.provenance === "demo" ? `<article class="card"><p class="card-label">FICTIONAL WORKSPACE</p><h2>Demo stays separate</h2><p>Manual entry and CSV import stay in your private journal; demo records are never written to the ledger.</p></article>` : captureLocked ? "" : manualCaptureCard()}
+    ${snapshot.provenance === "demo" || confirmedImportRecovery
+      ? ""
+      : csvCommitRecoveryPending ? importToolRecovery() : importTool(snapshot)}
+    ${captureLocked ? "" : latestImportReceiptCard(snapshot)}
+    ${captureLocked ? "" : importReceiptHistorySection(snapshot)}
     ${confirmedImportRecovery || importReceiptReview === null ? "" : importReceiptReviewSection(
       snapshot,
       importReceiptReview,
@@ -756,8 +771,8 @@ function moreView(
       pendingImportReceiptReview,
     )}
     ${snapshot.provenance === "demo" ? "" : userDataExportCard(persistence)}
-    ${snapshot.provenance === "demo" || confirmedImportRecovery ? "" : userDataRestoreCard(snapshot.provenance === "empty", persistence)}
-    ${confirmedImportRecovery ? "" : sizingTool()}
+    ${snapshot.provenance === "demo" || captureLocked ? "" : userDataRestoreCard(snapshot.provenance === "empty", persistence)}
+    ${captureLocked ? "" : sizingTool()}
     <article class="card privacy-card"><p class="card-label">PRODUCT BOUNDARY</p><h2>Review, never trade</h2><p>Hermes stores execution facts locally, derives trades deterministically, and never places or modifies a brokerage order.${snapshot.importHistory.length === 0 ? " Manual fills remain independent facts; CSV imports also create reversible receipts." : activeHistory.length === 0 ? " Every recorded import is rolled back; manual facts remain independent." : " Every active import can be rolled back from its receipt."}</p></article>
   </section>`;
 }
@@ -775,6 +790,7 @@ function viewFor(
   pendingImportReceiptReview: ImportReceiptReviewFailureContext | null,
   playbookTradeScope: PlaybookTradeScopeProjection | null,
   playbookLibrary: readonly JournalPlaybookDefinitionRecord[],
+  csvCommitRecoveryPending: boolean,
 ): string {
   switch (tab) {
     case "dashboard": return dashboardView(
@@ -801,6 +817,7 @@ function viewFor(
       importReceiptReview,
       importReceiptReviewPageStart,
       pendingImportReceiptReview,
+      csvCommitRecoveryPending,
     );
   }
 }
@@ -1190,6 +1207,35 @@ export async function startApp({ root, application, onboarding }: AppDependencie
   let importReceiptReviewPageStart = 0;
   let pendingImportReceiptReview: ImportReceiptReviewFailureContext | null = null;
   let importReceiptReviewAttemptGeneration = 0;
+  let csvCommitRecovery: CsvCommitRecoveryState | null = null;
+  let csvCommitNotice: string | null = null;
+
+  const csvCommitRecoveryController: CsvCommitRecoveryController = {
+    get current() {
+      return csvCommitRecovery;
+    },
+    get notice() {
+      return csvCommitNotice;
+    },
+    begin(prepared) {
+      if (csvCommitRecovery !== null) return csvCommitRecovery;
+      csvCommitRecovery = { prepared, status: "committing" };
+      return csvCommitRecovery;
+    },
+    markCommitting() {
+      if (csvCommitRecovery !== null) csvCommitRecovery.status = "committing";
+    },
+    markUncertain() {
+      if (csvCommitRecovery !== null) csvCommitRecovery.status = "uncertain";
+    },
+    clear(notice) {
+      csvCommitRecovery = null;
+      csvCommitNotice = notice ?? null;
+    },
+    consumeNotice() {
+      csvCommitNotice = null;
+    },
+  };
 
   const clearImportReceiptReviewGuidance = () => {
     importReceiptReviewAttemptGeneration += 1;
@@ -1497,7 +1543,11 @@ export async function startApp({ root, application, onboarding }: AppDependencie
     }
     const manualCaptureForView = tab === "trades" ? manualCaptureContinuation : null;
     const dashboardImportContinuation = tab === "dashboard"
-      ? buildDashboardImportContinuation(snapshot, pendingImportReceiptReview)
+      ? buildDashboardImportContinuation(
+        snapshot,
+        pendingImportReceiptReview,
+        csvCommitRecovery !== null,
+      )
       : null;
     const knownCommitRecoveryIsPending = manualRecoveryScanIsPending
       || pendingManualCaptureReference !== null
@@ -1535,6 +1585,7 @@ export async function startApp({ root, application, onboarding }: AppDependencie
         tab === "more" ? pendingImportReceiptReview : null,
         playbookTradeScope,
         playbookLibrary,
+        csvCommitRecovery !== null,
       );
       clearImportReceiptReviewViewBindings(root);
       if (pendingManualCaptureReference !== null) {
@@ -1641,7 +1692,9 @@ export async function startApp({ root, application, onboarding }: AppDependencie
           focusDashboardImportDestination(root, continuation);
           announceStatus(continuation.kind === "import"
             ? "Import latest session opened. Choose an account and CSV; nothing is read until Preview CSV."
-            : "Saved import recovery opened. Do not import the CSV again; retry only its exact receipt continuation.");
+            : continuation.kind === "commit-recovery"
+              ? "Import status recovery opened. Do not choose or import the file again; check only this exact prepared import."
+              : "Saved import recovery opened. Do not import the CSV again; retry only its exact receipt continuation.");
         },
         fail: () => {
           manualCaptureAttemptGeneration += 1;
@@ -1857,9 +1910,10 @@ export async function startApp({ root, application, onboarding }: AppDependencie
     if (tab === "more") {
       const confirmedImportRecovery = pendingImportReceiptReview?.origin
         === "confirmed-post-commit";
-      if (!confirmedImportRecovery) bindSizingForm(root);
+      const captureLocked = confirmedImportRecovery || csvCommitRecovery !== null;
+      if (!captureLocked) bindSizingForm(root);
       bindUserDataExport(root, application);
-      if (!confirmedImportRecovery) {
+      if (!captureLocked) {
         bindUserDataRestore(root, application, async (announcement) => {
           snapshot = await application.loadWorkspace();
           playbookLibrary = await application.loadPlaybookLibrary();
@@ -2062,7 +2116,9 @@ export async function startApp({ root, application, onboarding }: AppDependencie
         );
         if (heading !== null) focusManualCaptureElement(root, heading);
       }
-    }, clearImportReceiptReviewGuidanceInPlace);
+    }, clearImportReceiptReviewGuidanceInPlace, csvCommitRecoveryController, () => {
+      render("more", false);
+    });
     bindManualExecutionActions(
       root,
       application,

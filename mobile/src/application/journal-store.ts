@@ -193,6 +193,26 @@ export interface CsvImportCommitResult {
   readonly ledger: JournalLedgerSnapshot;
 }
 
+/**
+ * Read-only exact proof for one frozen prepared CSV import. "active" requires
+ * exactly one coherent active receipt bound to the complete verified command;
+ * more than one coherent rolled-back receipt is legitimate after rollback and
+ * reimport cycles, so "rolled-back" returns the newest coherent one by numeric
+ * receipt recorded time and stable receipt ID. Absent, multiple active, or
+ * incoherent matches return null.
+ */
+export type CsvImportCommitEvidence =
+  | Readonly<{
+      readonly status: "active";
+      readonly receipt: JournalImportReceipt;
+      readonly ledger: JournalLedgerSnapshot;
+    }>
+  | Readonly<{
+      readonly status: "rolled-back";
+      readonly receipt: JournalImportReceipt;
+      readonly ledger: JournalLedgerSnapshot;
+    }>;
+
 export interface JournalImportReviewEvidence {
   readonly receipt: JournalImportReceipt;
   /**
@@ -324,6 +344,20 @@ export class JournalPlaybookDefinitionError extends Error {
   }
 }
 
+/**
+ * The receipt is known but predates exact recovery evidence: a legacy record
+ * without a receipt-owned command binding can never prove or disprove this
+ * exact prepared import. It is never backfilled and never returns duplicate.
+ */
+export class CsvImportExactEvidenceUnavailableError extends Error {
+  constructor() {
+    super(
+      "This CSV receipt predates exact recovery evidence, so Hermes cannot confirm whether this exact import committed.",
+    );
+    this.name = "CsvImportExactEvidenceUnavailableError";
+  }
+}
+
 export interface CsvImportConflict {
   readonly code: "preview_changed" | "execution_changed" | "duplicate_execution";
   readonly message: string;
@@ -367,6 +401,14 @@ export interface JournalStore {
   prepareUserDataRestore(contents: string): Promise<PreparedJournalRestore>;
   commitUserDataRestore(command: PreparedJournalRestore): Promise<JournalRestoreCommitResult>;
   commitCsvImport(command: PreparedCsvImport): Promise<CsvImportCommitResult>;
+  /**
+   * Read-only exact-evidence lookup for one frozen prepared CSV import. Returns
+   * null when no exact coherent proof exists (absent, multiple, or incoherent
+   * matches); a tampered command is a deterministic JournalImportError.
+   */
+  loadCsvImportCommitEvidence(
+    command: PreparedCsvImport,
+  ): Promise<CsvImportCommitEvidence | null>;
   commitManualExecution(command: PreparedManualExecution): Promise<ManualExecutionCommitResult>;
   /**
    * Read-only exact-evidence lookup for one frozen prepared command. Returns

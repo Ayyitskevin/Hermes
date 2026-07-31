@@ -14,8 +14,8 @@ export interface JournalRestorePreview {
   readonly reportSha256: string;
   readonly exportedAtUs: string;
   readonly payloadKind: JournalRestorePayloadKind;
-  /** Native table archives may be legacy v1 or current v2; browser state may be v2, v3, or v4. */
-  readonly payloadVersion: 1 | 2 | 3 | 4;
+  /** Native table archives may be legacy v1 or current v2; browser state may be v2 through v5. */
+  readonly payloadVersion: 1 | 2 | 3 | 4 | 5;
   /** Recomputed by the payload-specific adapter; never copied from the envelope. */
   readonly summary: JournalArchiveSummary;
   /** Destination state observed during the adapter's verified preview transaction. */
@@ -123,7 +123,8 @@ export function createPreparedJournalRestore(
         preview.payloadKind === "browser-session-state"
         && (preview.payloadVersion === 2
           || preview.payloadVersion === 3
-          || preview.payloadVersion === 4)
+          || preview.payloadVersion === 4
+          || preview.payloadVersion === 5)
       )
     )
     || (preview.target !== "empty" && preview.target !== "already-restored")

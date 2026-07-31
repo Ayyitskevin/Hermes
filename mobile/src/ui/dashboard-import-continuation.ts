@@ -9,6 +9,7 @@ export interface DashboardImportRecoveryContext {
 
 export type DashboardImportContinuation =
   | Readonly<{ readonly kind: "import" }>
+  | Readonly<{ readonly kind: "commit-recovery" }>
   | Readonly<{ readonly kind: "confirmed-recovery"; readonly receiptId: string }>;
 
 export interface DashboardImportContinuationActions {
@@ -81,7 +82,13 @@ function isVisibleDestination(element: HTMLElement): boolean {
 export function buildDashboardImportContinuation(
   snapshot: JournalWorkspaceSnapshot,
   recovery: DashboardImportRecoveryContext | null,
+  commitRecoveryPending = false,
 ): DashboardImportContinuation | null {
+  if (commitRecoveryPending) {
+    // The exact import's status is unknown: the only honest Dashboard route is
+    // its retained recovery card in More, never ordinary capture.
+    return Object.freeze({ kind: "commit-recovery" });
+  }
   if (recovery?.origin === "confirmed-post-commit") {
     if (
       typeof recovery.receiptId !== "string"
@@ -102,6 +109,14 @@ export function buildDashboardImportContinuation(
 export function dashboardImportContinuationCard(
   continuation: DashboardImportContinuation,
 ): string {
+  if (continuation.kind === "commit-recovery") {
+    return `<article class="card dashboard-import-continuation dashboard-import-recovery" data-dashboard-import-continuation="commit-recovery" aria-labelledby="dashboard-import-continuation-title">
+    <div class="section-title"><div><p class="card-label">STATUS UNCONFIRMED</p><h2 id="dashboard-import-continuation-title" data-dashboard-import-continuation-title tabindex="-1">Confirm import status</h2></div><span>NO NEW FILE</span></div>
+    <p>Hermes could not confirm whether this exact CSV import committed. Do not choose or import the file again; check only this exact prepared import.</p>
+    <div class="quick-actions"><button class="primary-button" type="button" data-dashboard-import-action="commit-recovery">Check import status</button></div>
+    <p class="form-error" data-dashboard-import-continuation-error role="alert" tabindex="-1" hidden></p>
+  </article>`;
+  }
   const recovering = continuation.kind === "confirmed-recovery";
   const receiptAttribute = recovering
     ? ` data-dashboard-import-receipt="${escapeHtml(continuation.receiptId)}"`
@@ -249,14 +264,8 @@ function triggerMatches(
   const manualRecoveryPlacement = placement === null
     ? null
     : exactManualRecoveryAfterHeading(root, placement);
-  const placementMatches = continuation.kind === "confirmed-recovery"
+  const placementMatches = continuation.kind === "import"
     ? placement !== null
-      && manualRecoveryPlacement !== null
-      && reviewProgressCards.length === 0
-      && section.parentElement === placement.stack
-      && section.previousElementSibling === manualRecoveryPlacement.anchor
-      && manualRecoveryPlacement.anchor.nextElementSibling === section
-    : placement !== null
       && manualRecoveryPlacement !== null
       && reviewProgressCards.length === 1
       && accountOverviews.length === 1
@@ -275,7 +284,13 @@ function triggerMatches(
       && netResult.nextElementSibling === reviewProgressCard
       && section.parentElement === placement.stack
       && section.previousElementSibling === reviewProgressCard
-      && reviewProgressCard.nextElementSibling === section;
+      && reviewProgressCard.nextElementSibling === section
+    : placement !== null
+      && manualRecoveryPlacement !== null
+      && reviewProgressCards.length === 0
+      && section.parentElement === placement.stack
+      && section.previousElementSibling === manualRecoveryPlacement.anchor
+      && manualRecoveryPlacement.anchor.nextElementSibling === section;
   return sections.length === 1
     && sections[0] === section
     && headings.length === 1
@@ -568,13 +583,64 @@ function confirmedRecoveryDestination(
   return heading;
 }
 
+function commitRecoveryDestination(root: HTMLElement): HTMLElement {
+  const recoveries = Array.from(root.querySelectorAll<HTMLElement>(
+    "[data-import-commit-recovery]",
+  ));
+  const recovery = recoveries[0];
+  const headings = recovery === undefined ? [] : Array.from(
+    recovery.querySelectorAll<HTMLElement>("#import-commit-recovery-title"),
+  );
+  const retries = recovery === undefined ? [] : Array.from(
+    recovery.querySelectorAll<HTMLButtonElement>("[data-import-commit-recovery-button]"),
+  );
+  const heading = headings[0];
+  const retry = retries[0];
+  if (
+    recoveries.length !== 1
+    || recovery === undefined
+    || headings.length !== 1
+    || heading === undefined
+    || retries.length !== 1
+    || retry === undefined
+    || root.querySelectorAll(
+      [
+        "#csv-import-form",
+        "#import-file",
+        "#import-account",
+        "#import-time-zone",
+        "#import-currency",
+        "[data-import-preview-submit]",
+        "#commit-import",
+        "[data-manual-execution]",
+        "[data-manual-capture-card]",
+        "[data-rollback-receipt]",
+        ".user-data-restore",
+        "#user-data-restore-form",
+        ".import-receipt",
+        ".import-history-row",
+        "[data-review-import-receipt]",
+        "[data-import-receipt-review-continuation]",
+        "#sizing-form",
+      ].join(", "),
+    ).length !== 0
+    || !isVisibleDestination(recovery)
+    || !isVisibleDestination(heading)
+  ) {
+    throw new Error("The exact import status recovery destination is unavailable.");
+  }
+  return heading;
+}
+
 export function focusDashboardImportDestination(
   root: HTMLElement,
   continuation: DashboardImportContinuation,
 ): void {
   const target = continuation.kind === "import"
     ? importDestination(root)
-    : confirmedRecoveryDestination(root, continuation.receiptId);
+    : continuation.kind === "commit-recovery"
+      ? commitRecoveryDestination(root)
+      : confirmedRecoveryDestination(root, continuation.receiptId);
   focusChromeSafeElement(root, target, "start");
   if (document.activeElement !== target) {
     throw new Error("The exact import destination could not receive focus.");

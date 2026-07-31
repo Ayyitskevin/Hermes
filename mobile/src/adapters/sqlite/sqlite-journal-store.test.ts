@@ -12,6 +12,7 @@ import type {
   JournalPlaybookDefinitionRecord,
   ManualExecutionCommitResult,
 } from "../../application/journal-store";
+import { JournalImportError } from "../../application/journal-store";
 import { JournalManualExecutionError } from "../../application/journal-store";
 import { ManualExecutionExactEvidenceUnavailableError } from "../../application/journal-store";
 import {
@@ -39,7 +40,7 @@ import {
   tradeReviewBatchRevision,
   type TradeReviewInput,
 } from "../../application/prepare-trade-review";
-import { MOBILE_SCHEMA_MIGRATIONS } from "./schema";
+import { MOBILE_SCHEMA_MIGRATIONS, sha256Hex } from "./schema";
 import {
   SQLITE_JOURNAL_ARCHIVE_TABLES,
   type SqliteArchiveTable,
@@ -2909,6 +2910,712 @@ describe("SqliteJournalStore", () => {
       )).toBe(0);
     } finally {
       await store.close();
+    }
+  });
+
+  it("proves exact CSV import evidence only for the coherent frozen command", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const command = preparedCsv(ROUND_TRIP_CSV, "fills.csv");
+      const committed = await store.commitCsvImport(command);
+      const ledgerBefore = JSON.stringify(await store.load());
+
+      const evidence = await store.loadCsvImportCommitEvidence(command);
+      if (evidence?.status !== "active") throw new Error("Expected active exact evidence.");
+      expect(evidence.receipt.id).toBe(committed.receipt.id);
+      expect(evidence.ledger.imports.map((receipt) => receipt.id))
+        .toEqual([committed.receipt.id]);
+
+      // Zero or changed identity never proves.
+      await expect(store.loadCsvImportCommitEvidence(preparedCsv(ROUND_TRIP_CSV, "renamed.csv")))
+        .resolves.toBeNull();
+      await expect(store.loadCsvImportCommitEvidence(prepareCsvImport({
+        rawInput: ROUND_TRIP_CSV,
+        sourceName: "fills.csv",
+        accountName: "Other brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      }))).resolves.toBeNull();
+      await expect(store.loadCsvImportCommitEvidence(prepareCsvImport({
+        rawInput: ROUND_TRIP_CSV,
+        sourceName: "fills.csv",
+        accountName: "Main brokerage",
+        timeZone: "UTC",
+        defaultCurrency: "USD",
+      }))).resolves.toBeNull();
+      await expect(store.loadCsvImportCommitEvidence(prepareCsvImport({
+        rawInput: "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+          + "fill-9,MSFT,BTO,1,50,0,USD,2026-07-02T13:30:00Z",
+        sourceName: "fills.csv",
+        accountName: "Main brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      }))).resolves.toBeNull();
+      await expect(store.loadCsvImportCommitEvidence({
+        ...command,
+        revision: "0".repeat(64),
+      })).rejects.toBeInstanceOf(JournalImportError);
+
+      expect(JSON.stringify(await store.load())).toBe(ledgerBefore);
+      expect(await count(database, "import_receipts")).toBe(1);
+
+      // Exact rolled-back classification stays distinct.
+      await store.rollbackImport(committed.receipt.id, "Import used the wrong account");
+      const rolledBack = await store.loadCsvImportCommitEvidence(command);
+      if (rolledBack?.status !== "rolled-back") {
+        throw new Error("Expected typed rolled-back evidence.");
+      }
+      expect(rolledBack.receipt.id).toBe(committed.receipt.id);
+
+      // Re-import after rollback proves the new active receipt.
+      const reimported = await store.commitCsvImport(command);
+      expect(reimported.outcome).toBe("committed");
+      const reimportEvidence = await store.loadCsvImportCommitEvidence(command);
+      if (reimportEvidence?.status !== "active") {
+        throw new Error("Expected active evidence after re-import.");
+      }
+      expect(reimportEvidence.receipt.id).toBe(reimported.receipt.id);
+
+      // Physically multiple active matches are not proof.
+      const batch = (await database.query<SqlRow>(
+        "SELECT account_id, source_name, parser_id, parser_version, input_sha256,"
+          + " mapping_json, mapping_sha256 FROM import_batches ORDER BY id DESC LIMIT 1",
+      ))[0];
+      const batchValues = batch === undefined ? undefined : [
+        batch.account_id,
+        batch.source_name,
+        batch.parser_id,
+        batch.parser_version,
+        batch.input_sha256,
+        batch.mapping_json,
+        batch.mapping_sha256,
+      ];
+      if (
+        batchValues === undefined
+        || batchValues.some((value, index) => (
+          index === 3 ? typeof value !== "number" : typeof value !== "string"
+        ))
+      ) {
+        throw new Error("Expected the committed batch identity.");
+      }
+      await database.run(
+        `INSERT INTO import_batches (
+          id, workspace_id, account_id, source_kind, source_name, parser_id,
+          parser_version, input_sha256, mapping_json, mapping_sha256, imported_at_ms
+        ) VALUES ('import-batch:shadow', 'workspace:primary', ?, 'generic_csv', ?, ?, ?, ?, ?, ?, 1)`,
+        batchValues as (string | number)[],
+      );
+      await database.run(
+        `INSERT INTO import_receipts (
+          id, batch_id, outcome, source_row_count, accepted_row_count,
+          rejected_row_count, skipped_row_count, warning_count,
+          execution_version_count, result_sha256, recorded_at_ms
+        ) VALUES ('import-receipt:shadow', 'import-batch:shadow', 'committed', 2, 2, 0, 0, 0, 2, ?, 1)`,
+        ["0".repeat(64)],
+      );
+      await expect(store.loadCsvImportCommitEvidence(command)).resolves.toBeNull();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("treats malformed CSV proof columns as generic bridge failures", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      const command = preparedCsv(ROUND_TRIP_CSV, "fills.csv");
+      await store.commitCsvImport(command);
+      database.fault = (statement, rows) => (
+        statement.includes("receipt.warning_count")
+          ? rows.map(({ warning_count: _ignored, ...rest }) => rest)
+          : rows
+      );
+      await expect(store.loadCsvImportCommitEvidence(command)).rejects.toThrow();
+      database.fault = null;
+      const evidence = await store.loadCsvImportCommitEvidence(command);
+      expect(evidence?.status).toBe("active");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("never claims a receipt from a different source kind or mapping document", async () => {
+    for (const scenario of ["broker-kind", "mutated-mapping"] as const) {
+      const { database, store } = await createHarness();
+      try {
+        const command = preparedCsv(ROUND_TRIP_CSV, "fills.csv");
+        const setup = await store.commitCsvImport(preparedCsv(
+          "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+            + "other-1,MSFT,BTO,1,50,0,USD,2026-07-02T13:30:00Z",
+          "other.csv",
+        ));
+        const batch = (await database.query<SqlRow>(
+          "SELECT account_id, source_name, parser_id, parser_version, input_sha256,"
+            + " mapping_json, mapping_sha256 FROM import_batches ORDER BY id DESC LIMIT 1",
+        ))[0];
+        const batchIdentity = batch === undefined ? undefined : {
+          accountId: batch.account_id,
+          sourceName: batch.source_name,
+          parserId: batch.parser_id,
+          parserVersion: batch.parser_version,
+          inputSha256: batch.input_sha256,
+          mappingJson: batch.mapping_json,
+          mappingSha256: batch.mapping_sha256,
+        };
+        if (
+          batchIdentity === undefined
+          || typeof batchIdentity.accountId !== "string"
+          || typeof batchIdentity.sourceName !== "string"
+          || typeof batchIdentity.parserId !== "string"
+          || typeof batchIdentity.parserVersion !== "number"
+          || typeof batchIdentity.inputSha256 !== "string"
+          || typeof batchIdentity.mappingJson !== "string"
+          || typeof batchIdentity.mappingSha256 !== "string"
+        ) {
+          throw new Error("Expected the committed batch identity.");
+        }
+        // Craft the target command's exact durable identity, but with a
+        // different source kind or a mutated mapping document under its hash.
+        const targetInputSha256 = sha256Hex(ROUND_TRIP_CSV);
+        const targetMappingJson = JSON.stringify({
+          columns: {},
+          timeZone: "America/New_York",
+          defaultCurrency: "USD",
+        });
+        const targetMappingSha256 = sha256Hex(targetMappingJson);
+        await database.run(
+          `INSERT INTO import_batches (
+            id, workspace_id, account_id, source_kind, source_name, parser_id,
+            parser_version, input_sha256, mapping_json, mapping_sha256, imported_at_ms
+          ) VALUES ('import-batch:shadow', 'workspace:primary', ?, ?, 'fills.csv', ?, ?, ?, ?, ?, 1)`,
+          [
+            batchIdentity.accountId,
+            scenario === "broker-kind" ? "broker_csv" : "generic_csv",
+            batchIdentity.parserId,
+            batchIdentity.parserVersion,
+            targetInputSha256,
+            scenario === "broker-kind"
+              ? targetMappingJson
+              : '{"columns":{},"timeZone":"UTC","defaultCurrency":"EUR"}',
+            targetMappingSha256,
+          ],
+        );
+        await database.run(
+          `INSERT INTO import_receipts (
+            id, batch_id, outcome, source_row_count, accepted_row_count,
+            rejected_row_count, skipped_row_count, warning_count,
+            execution_version_count, result_sha256, recorded_at_ms
+          ) VALUES ('import-receipt:shadow', 'import-batch:shadow', 'committed', 2, 2, 0, 0, 0, 2, ?, 1)`,
+          ["0".repeat(64)],
+        );
+
+        // The crafted receipt is never claimed as this exact command's proof.
+        await expect(store.loadCsvImportCommitEvidence(command), scenario)
+          .resolves.toBeNull();
+        // Replay creates the genuine receipt instead of claiming the shadow.
+        const replay = await store.commitCsvImport(command);
+        expect(replay.outcome, scenario).toBe("committed");
+        const evidence = await store.loadCsvImportCommitEvidence(command);
+        if (evidence?.status !== "active") {
+          throw new Error(`Expected active evidence after genuine commit for ${scenario}.`);
+        }
+        expect(evidence.receipt.id).toBe(replay.receipt.id);
+        expect(evidence.receipt.id).not.toBe("import-receipt:shadow");
+        expect(setup.receipt.id).not.toBe(replay.receipt.id);
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("treats missing, undefined, or wrong-typed rollback state as generic evidence failure", async () => {
+    for (const rolledBack of [false, true] as const) {
+      for (const mode of ["omit", "undefined", "wrong-type"] as const) {
+        const SQL = await sqlJs;
+        const database = new FaultedQueryDatabase(new SQL.Database());
+        const { store } = await createHarness(deterministicRuntime(), database);
+        try {
+          const command = preparedCsv(ROUND_TRIP_CSV, "fills.csv");
+          const committed = await store.commitCsvImport(command);
+          if (rolledBack) {
+            await store.rollbackImport(committed.receipt.id, "Import used the wrong account");
+          }
+          database.fault = (statement, rows) => {
+            if (!statement.includes("rollback_at_ms_text")) return rows;
+            if (mode === "omit") return rows.map(({ rollback_at_ms_text: _ignored, ...rest }) => rest);
+            if (mode === "undefined") return rows.map((row) => ({ ...row, rollback_at_ms_text: undefined }));
+            return rows.map((row) => ({ ...row, rollback_at_ms_text: 42 }));
+          };
+          await expect(store.loadCsvImportCommitEvidence(command), `${rolledBack} ${mode}`)
+            .rejects.toThrow();
+          database.fault = null;
+          const evidence = await store.loadCsvImportCommitEvidence(command);
+          expect(evidence?.status, `${rolledBack} ${mode} control`).toBe(
+            rolledBack ? "rolled-back" : "active",
+          );
+        } finally {
+          await store.close();
+        }
+      }
+    }
+  });
+
+  it("fails evidence on corrupted batch rows, occurrences, or version linkage", async () => {
+    const cases: ReadonlyArray<readonly [
+      string,
+      (statement: string, rows: readonly SqlRow[]) => readonly SqlRow[],
+    ]> = [
+      ["corrupted source text", (statement, rows) => (
+        statement.includes("FROM import_source_rows")
+          ? rows.map((row, index) => (index === 0 ? { ...row, source_text: "tampered" } : row))
+          : rows
+      )],
+      ["corrupted normalized row", (statement, rows) => (
+        statement.includes("FROM import_source_rows")
+          ? rows.map((row, index) => (index === 0 ? { ...row, normalized_row_json: "{}" } : row))
+          : rows
+      )],
+      ["corrupted row hash", (statement, rows) => (
+        statement.includes("FROM import_source_rows")
+          ? rows.map((row, index) => (index === 0 ? { ...row, row_sha256: "0".repeat(64) } : row))
+          : rows
+      )],
+      ["corrupted occurrence kind", (statement, rows) => (
+        statement.includes("FROM import_execution_occurrences")
+          ? rows.map((row) => ({ ...row, occurrence_kind: "duplicate" }))
+          : rows
+      )],
+      ["corrupted occurrence ownership", (statement, rows) => (
+        statement.includes("FROM import_execution_occurrences")
+          ? rows.map((row) => ({ ...row, account_id: "account:other" }))
+          : rows
+      )],
+      ["missing occurrence", (statement, rows) => (
+        statement.includes("FROM import_execution_occurrences") ? rows.slice(1) : rows
+      )],
+      ["extra occurrence", (statement, rows) => (
+        statement.includes("FROM import_execution_occurrences")
+          ? (rows[0] === undefined ? rows : [...rows, { ...rows[0] }])
+          : rows
+      )],
+      ["broken version link", (statement, rows) => (
+        statement.includes("FROM execution_versions") ? [] : rows
+      )],
+      ["missing instrument", (statement, rows) => (
+        statement.includes("asset_class = 'stock'") ? [] : rows
+      )],
+      ["corrupted version quantity", (statement, rows) => (
+        statement.includes("FROM execution_versions")
+          ? rows.map((row, index) => (index === 0 ? { ...row, quantity_text: "9" } : row))
+          : rows
+      )],
+      ["corrupted version price", (statement, rows) => (
+        statement.includes("FROM execution_versions")
+          ? rows.map((row, index) => (index === 0 ? { ...row, price_text: "999" } : row))
+          : rows
+      )],
+      ["corrupted external execution id", (statement, rows) => (
+        statement.includes("FROM execution_versions")
+          ? rows.map((row) => ({ ...row, external_execution_id: "other" }))
+          : rows
+      )],
+      ["corrupted fee value", (statement, rows) => (
+        statement.includes("FROM execution_fee_components")
+          ? rows.map((row) => ({ ...row, cost_minor_text: "999" }))
+          : rows
+      )],
+      ["missing fee row", (statement, rows) => (
+        statement.includes("FROM execution_fee_components") ? [] : rows
+      )],
+      ["stale active head", (statement, rows) => (
+        statement.includes("FROM execution_heads")
+          ? rows.map((row) => ({ ...row, execution_version_id: "execution-version:older" }))
+          : rows
+      )],
+      ["corrupted execution account", (statement, rows) => (
+        statement.includes("FROM executions\n          WHERE id = ?")
+          ? rows.map((row) => ({ ...row, account_id: "account:other" }))
+          : rows
+      )],
+      ["corrupted execution instrument", (statement, rows) => (
+        statement.includes("FROM executions\n          WHERE id = ?")
+          ? rows.map((row) => ({ ...row, instrument_id: "instrument:other" }))
+          : rows
+      )],
+      ["consistent count drift", (statement, rows) => (
+        statement.includes("FROM import_receipts")
+          ? rows.map((row) => ({ ...row, execution_version_count: 1, warning_count: 1 }))
+          : rows
+      )],
+      ["void occurrence version", (statement, rows) => (
+        statement.includes("FROM execution_versions")
+          ? rows.map((row) => ({ ...row, is_void: 1 }))
+          : rows
+      )],
+      ["extra source row on version", (statement, rows) => (
+        statement.includes("COUNT(*) AS total")
+          ? rows.map((row) => ({ ...row, total: 2 }))
+          : rows
+      )],
+    ];
+    for (const [label, fault] of cases) {
+      const SQL = await sqlJs;
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      try {
+        const command = preparedCsv(ROUND_TRIP_CSV, "fills.csv");
+        await store.commitCsvImport(command);
+        database.fault = fault;
+        // Evidence and ordinary duplicate replay agree: neither returns proof.
+        await expect(store.loadCsvImportCommitEvidence(command), label).resolves.toBeNull();
+        await expect(store.commitCsvImport(command), label).rejects.toThrow();
+        expect((await store.load()).imports, label).toHaveLength(1);
+        database.fault = null;
+        const evidence = await store.loadCsvImportCommitEvidence(command);
+        expect(evidence?.status, `${label} positive control`).toBe("active");
+        const replay = await store.commitCsvImport(command);
+        expect(replay.outcome, `${label} replay control`).toBe("duplicate");
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("rejects a forged second created occurrence at the same written execution", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      const command = preparedCsv(
+        "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+          + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-01T13:30:00Z\r\n"
+          + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-01T13:30:00Z",
+        "fills.csv",
+      );
+      const committed = await store.commitCsvImport(command);
+      expect(committed.receipt).toMatchObject({ acceptedRows: 2, executionCount: 1 });
+      database.fault = (statement, rows) => {
+        if (statement.includes("FROM import_execution_occurrences")) {
+          return rows.map((row, index) => (
+            index === 1 ? { ...row, occurrence_kind: "created" } : row
+          ));
+        }
+        if (statement.includes("COUNT(*) AS total")) return rows;
+        if (statement.includes("FROM execution_sources")) {
+          return rows.length === 0 ? [{ bound: 1 }] : rows;
+        }
+        if (statement.includes("FROM import_receipts")) {
+          return rows.map((row) => ({ ...row, execution_version_count: 2, warning_count: 0 }));
+        }
+        return rows;
+      };
+      // Two created occurrences at one written execution/version can never
+      // satisfy the written cardinalities, even with consistent counts.
+      await expect(store.loadCsvImportCommitEvidence(command)).resolves.toBeNull();
+      await expect(store.commitCsvImport(command)).rejects.toThrow();
+      database.fault = null;
+      const evidence = await store.loadCsvImportCommitEvidence(command);
+      expect(evidence?.status).toBe("active");
+      const replay = await store.commitCsvImport(command);
+      expect(replay.outcome).toBe("duplicate");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("rejects a void occurrence version for rolled-back evidence too", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      const command = preparedCsv(ROUND_TRIP_CSV, "fills.csv");
+      const committed = await store.commitCsvImport(command);
+      await store.rollbackImport(committed.receipt.id, "Import used the wrong account");
+      database.fault = (statement, rows) => (
+        statement.includes("FROM execution_versions")
+          ? rows.map((row) => ({ ...row, is_void: 1 }))
+          : rows
+      );
+      await expect(store.loadCsvImportCommitEvidence(command)).resolves.toBeNull();
+      database.fault = null;
+      const evidence = await store.loadCsvImportCommitEvidence(command);
+      expect(evidence?.status).toBe("rolled-back");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("treats a missing or wrong-typed external execution id as a generic bridge failure", async () => {
+    for (const mode of ["omit", "undefined", "wrong-type"] as const) {
+      const SQL = await sqlJs;
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      try {
+        const command = preparedCsv(ROUND_TRIP_CSV, "fills.csv");
+        await store.commitCsvImport(command);
+        database.fault = (statement, rows) => {
+          if (!statement.includes("FROM execution_versions")) return rows;
+          if (mode === "omit") return rows.map(({ external_execution_id: _ignored, ...rest }) => rest);
+          if (mode === "undefined") return rows.map((row) => ({ ...row, external_execution_id: undefined }));
+          return rows.map((row) => ({ ...row, external_execution_id: 42 }));
+        };
+        await expect(store.loadCsvImportCommitEvidence(command), mode).rejects.toThrow();
+        await expect(store.commitCsvImport(command), mode).rejects.toThrow();
+        database.fault = null;
+        const evidence = await store.loadCsvImportCommitEvidence(command);
+        expect(evidence?.status, `${mode} control`).toBe("active");
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("requires a duplicate occurrence's source to be its genuine prior writer", async () => {
+    const repeatedCsv = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+      + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-01T13:30:00Z\r\n"
+      + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-01T13:30:00Z";
+    const cases: ReadonlyArray<readonly [
+      string,
+      (statement: string, rows: readonly SqlRow[]) => readonly SqlRow[],
+    ]> = [
+      ["non-writing duplicate source", (statement, rows) => (
+        statement.includes("FROM import_execution_occurrences AS occurrence")
+          ? rows.map((row) => ({ ...row, occurrence_kind: "duplicate" }))
+          : rows
+      )],
+      ["missing writing occurrence", (statement, rows) => (
+        statement.includes("FROM import_execution_occurrences AS occurrence") ? [] : rows
+      )],
+      ["reversed source ordinal", (statement, rows) => (
+        statement.includes("source_row.row_ordinal")
+          ? rows.map((row) => ({ ...row, row_ordinal: 99 }))
+          : rows
+      )],
+    ];
+    for (const [label, fault] of cases) {
+      const SQL = await sqlJs;
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      try {
+        const command = preparedCsv(repeatedCsv, "fills.csv");
+        const committed = await store.commitCsvImport(command);
+        expect(committed.receipt).toMatchObject({ acceptedRows: 2, executionCount: 1 });
+        // Healthy same-batch repeated row: row 1 writes, row 2 duplicates.
+        const healthyEvidence = await store.loadCsvImportCommitEvidence(command);
+        expect(healthyEvidence?.status, `${label} healthy evidence`).toBe("active");
+        database.fault = fault;
+        await expect(store.loadCsvImportCommitEvidence(command), label).resolves.toBeNull();
+        await expect(store.commitCsvImport(command), label).rejects.toThrow();
+        database.fault = null;
+        const evidence = await store.loadCsvImportCommitEvidence(command);
+        expect(evidence?.status, `${label} positive control`).toBe("active");
+        const replay = await store.commitCsvImport(command);
+        expect(replay.outcome, `${label} replay control`).toBe("duplicate");
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("fails closed on equal or regressed cross-batch writer times", async () => {
+    const firstCsv = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+      + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-01T13:30:00Z";
+    const repeatedCsv = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+      + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-01T13:30:00Z\r\n"
+      + "fill-2,AAPL,STC,1,110,0,USD,2026-07-01T14:30:00Z";
+    const scriptedRuntime = (times: readonly number[]): JournalStoreRuntime => {
+      let timeIndex = 0;
+      let idSequence = 0;
+      return {
+        nowMs() {
+          const value = times[timeIndex] ?? times.at(-1) ?? 0;
+          timeIndex += 1;
+          return value;
+        },
+        newId(prefix) {
+          idSequence += 1;
+          return `${prefix}:clk-${String(idSequence).padStart(4, "0")}`;
+        },
+      };
+    };
+    const variants: ReadonlyArray<readonly [
+      string,
+      readonly number[],
+      "fails-closed" | "healthy",
+    ]> = [
+      // A strictly earlier writer proves the healthy cross-batch duplicate.
+      ["strictly earlier writer", [5, 10], "healthy"],
+      // Equal clocks cannot order the batches: honest uncertainty, no proof.
+      ["equal-time reversal", [9, 9], "fails-closed"],
+      // A writer that appears later by clock cannot claim the duplicate.
+      ["clock-regressed writer", [10, 5], "fails-closed"],
+    ];
+    for (const [label, times, expectation] of variants) {
+      const { store } = await createHarness(scriptedRuntime(times));
+      try {
+        await store.commitCsvImport(preparedCsv(firstCsv, "first.csv"));
+        await store.commitCsvImport(preparedCsv(repeatedCsv, "repeated.csv"));
+        const command = preparedCsv(repeatedCsv, "repeated.csv");
+        if (expectation === "healthy") {
+          const evidence = await store.loadCsvImportCommitEvidence(command);
+          if (evidence?.status !== "active") {
+            throw new Error(`Expected active cross-batch evidence for ${label}.`);
+          }
+          const replay = await store.commitCsvImport(command);
+          expect(replay.outcome, label).toBe("duplicate");
+        } else {
+          await expect(store.loadCsvImportCommitEvidence(command), label).resolves.toBeNull();
+          await expect(store.commitCsvImport(command), label).rejects.toThrow();
+        }
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("rejects a writer batch without a committed receipt", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const setupCsv = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+        + "fill-9,MSFT,BTO,1,50,0,USD,2026-07-01T13:30:00Z";
+      const setup = await store.commitCsvImport(preparedCsv(setupCsv, "setup.csv"));
+      const accountId = setup.receipt.accountId;
+      // An orphan batch writes the version a later receipt duplicates, on its
+      // own AAPL instrument so the close acts on the opened position.
+      await database.run(
+        `INSERT INTO instruments (
+          id, workspace_id, symbol, asset_class, quote_currency_code,
+          multiplier_text, created_at_ms
+        ) VALUES ('instrument:aapl-orphan', 'workspace:primary', 'AAPL', 'stock', 'USD', '1', 1)`,
+      );
+      const instrumentId = "instrument:aapl-orphan";
+      await database.run(
+        `INSERT INTO import_batches (
+          id, workspace_id, account_id, source_kind, source_name, parser_id,
+          parser_version, input_sha256, mapping_json, mapping_sha256, imported_at_ms
+        ) VALUES ('import-batch:orphan', 'workspace:primary', ?, 'generic_csv', 'orphan.csv', 'generic-csv', 1, ?, '{}', ?, 1)`,
+        [accountId, "0".repeat(64), "0".repeat(64)],
+      );
+      await database.run(
+        `INSERT INTO import_source_rows (
+          id, batch_id, row_ordinal, source_text, normalized_row_json, row_sha256
+        ) VALUES ('import-row:orphan', 'import-batch:orphan', 1, 'orphan', '{"skipped":true}', ?)`,
+        ["0".repeat(64)],
+      );
+      const identityHash = sha256Hex(JSON.stringify({
+        workspaceId: "workspace:primary",
+        accountId,
+        parserId: "generic-csv",
+        externalExecutionId: "fill-1",
+      }));
+      const payloadHash = sha256Hex(JSON.stringify({
+        executionId: "fill-1",
+        symbol: "AAPL",
+        side: "buy",
+        positionEffect: "open",
+        quantity: "1",
+        price: "100",
+        fee: "0",
+        currency: "USD",
+        executedAt: "2026-07-01T13:30:00Z",
+      }));
+      await database.run(
+        `INSERT INTO executions (
+          id, workspace_id, account_id, instrument_id, ledger_sequence,
+          identity_sha256, created_at_ms
+        ) VALUES ('execution:orphan', 'workspace:primary', ?, ?, '2', ?, 1)`,
+        [accountId, instrumentId, identityHash],
+      );
+      await database.run(
+        `INSERT INTO execution_versions (
+          id, execution_id, workspace_id, version_number, side, position_effect,
+          quantity_text, price_text, quote_currency_code, executed_at_us,
+          external_execution_id, is_void, version_sha256, recorded_at_ms
+        ) VALUES ('execution-version:orphan', 'execution:orphan', 'workspace:primary', 1, 'buy', 'open', '1', '100', 'USD', '1782912600000000', 'fill-1', 0, ?, 1)`,
+        ["0".repeat(64)],
+      );
+      await database.run(
+        `INSERT INTO execution_sources (
+          id, execution_version_id, workspace_id, source_kind, import_batch_id,
+          import_source_row_id, stable_source_key, source_payload_sha256, recorded_at_ms
+        ) VALUES ('execution-source:orphan', 'execution-version:orphan', 'workspace:primary', 'import', 'import-batch:orphan', 'import-row:orphan', 'generic-csv:v1:external:fill-1', ?, 1)`,
+        [payloadHash],
+      );
+      await database.run(
+        `INSERT INTO import_execution_occurrences (
+          id, import_batch_id, import_source_row_id, workspace_id, account_id,
+          execution_id, execution_version_id, occurrence_kind, recorded_at_ms
+        ) VALUES ('occurrence:orphan', 'import-batch:orphan', 'import-row:orphan', 'workspace:primary', ?, 'execution:orphan', 'execution-version:orphan', 'created', 1)`,
+        [accountId],
+      );
+      await database.run(
+        `INSERT INTO execution_heads (
+          execution_id, workspace_id, execution_version_id, changed_at_ms
+        ) VALUES ('execution:orphan', 'workspace:primary', 'execution-version:orphan', 1)`,
+      );
+
+      // The duplicating batch/receipt is itself genuine and committed.
+      const duplicateCsv = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+        + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-01T13:30:00Z\r\n"
+        + "fill-2,AAPL,STC,1,110,0,USD,2026-07-01T14:30:00Z";
+      const command = preparedCsv(duplicateCsv, "duplicate.csv");
+      await store.commitCsvImport(command);
+
+      // The claimed writer batch has no committed receipt: not a writer.
+      await expect(store.loadCsvImportCommitEvidence(command)).resolves.toBeNull();
+      await expect(store.commitCsvImport(command)).rejects.toThrow();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("classifies the newest coherent rolled-back receipt across repeated cycles", async () => {
+    const scriptedRuntime = (times: readonly number[]): JournalStoreRuntime => {
+      let idSequence = 0;
+      let timeIndex = 0;
+      return {
+        nowMs() {
+          const value = times[timeIndex] ?? times.at(-1) ?? 0;
+          timeIndex += 1;
+          return value;
+        },
+        newId(prefix) {
+          idSequence += 1;
+          return `${prefix}:tie-${String(idSequence).padStart(4, "0")}`;
+        },
+      };
+    };
+    const constantRuntime = (): JournalStoreRuntime => {
+      let idSequence = 0;
+      return {
+        nowMs: () => 1_800_000_000_000,
+        newId(prefix) {
+          idSequence += 1;
+          return `${prefix}:tie-${String(idSequence).padStart(4, "0")}`;
+        },
+      };
+    };
+    // recorded_at_ms 9 vs 11: lexical string comparison would pick the older
+    // receipt; numeric recorded time must win.
+    for (const runtime of [scriptedRuntime([9, 9, 11, 11]), constantRuntime()]) {
+      const { store } = await createHarness(runtime);
+      try {
+        const command = preparedCsv(ROUND_TRIP_CSV, "fills.csv");
+        const first = await store.commitCsvImport(command);
+        await store.rollbackImport(first.receipt.id, "First import used the wrong account");
+        const second = await store.commitCsvImport(command);
+        await store.rollbackImport(second.receipt.id, "Second import duplicated history");
+
+        const evidence = await store.loadCsvImportCommitEvidence(command);
+        if (evidence?.status !== "rolled-back") {
+          throw new Error("Expected typed rolled-back evidence.");
+        }
+        expect(evidence.receipt.id).toBe(second.receipt.id);
+        expect(evidence.ledger.imports).toHaveLength(2);
+      } finally {
+        await store.close();
+      }
     }
   });
 

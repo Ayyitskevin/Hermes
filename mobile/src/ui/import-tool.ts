@@ -1,8 +1,10 @@
 import type { JournalApplication } from "../application/journal-application";
+import { CsvImportRolledBackError } from "../application/journal-application";
 import type {
   CsvImportCommitResult,
   PreparedCsvImport,
 } from "../application/journal-store";
+import { JournalImportError } from "../application/journal-store";
 import {
   DEFAULT_CSV_LIMITS,
   type CsvHeaderMapping,
@@ -46,6 +48,21 @@ export function importTool(snapshot: JournalWorkspaceSnapshot): string {
       <p id="import-status" class="result-count" role="status" aria-live="polite" tabindex="-1"></p>
       <div id="import-preview"></div>
     </form>
+  </article>`;
+}
+
+/**
+ * Recovery-only surface while one exact prepared import is committing or
+ * uncertain: no file, account, time zone, currency, preview, mapping, or
+ * commit controls exist — only the retained status card may render.
+ */
+export function importToolRecovery(): string {
+  return `<article class="card import-tool" data-import-tool aria-labelledby="import-tool-title">
+    <p class="card-label">GENERIC BROKER CSV</p>
+    <h2 id="import-tool-title" data-import-tool-title tabindex="-1">Import executions</h2>
+    <p>Hermes could not confirm whether the exact prepared import committed. Fresh capture stays locked until its status is known.</p>
+    <p id="import-status" class="result-count" role="status" aria-live="polite" tabindex="-1"></p>
+    <div id="import-preview"></div>
   </article>`;
 }
 
@@ -93,6 +110,26 @@ function preparedPreviewTemplate(prepared: PreparedCsvImport): string {
   </section>`;
 }
 
+/**
+ * The exact frozen command whose commit status is in flight or uncertain. It
+ * lives above any single render so route-away/back and rerenders can never
+ * expose fresh capture while the outcome is unknown.
+ */
+export interface CsvCommitRecoveryState {
+  readonly prepared: PreparedCsvImport;
+  status: "committing" | "uncertain";
+}
+
+export interface CsvCommitRecoveryController {
+  readonly current: CsvCommitRecoveryState | null;
+  readonly notice: string | null;
+  begin(prepared: PreparedCsvImport): CsvCommitRecoveryState;
+  markCommitting(): void;
+  markUncertain(): void;
+  clear(notice?: string): void;
+  consumeNotice(): void;
+}
+
 export function bindImportForm(
   root: HTMLElement,
   application: JournalApplication,
@@ -101,22 +138,151 @@ export function bindImportForm(
     announcement: string,
   ) => Promise<void>,
   beginCapture: () => void,
+  recovery: CsvCommitRecoveryController,
+  rerender: () => void,
 ): void {
   const form = root.querySelector<HTMLFormElement>("#csv-import-form");
-  const fileInput = root.querySelector<HTMLInputElement>("#import-file");
   const previewContainer = root.querySelector<HTMLElement>("#import-preview");
   const status = root.querySelector<HTMLElement>("#import-status");
-  if (!form || !fileInput || !previewContainer || !status) return;
+  if (!previewContainer || !status) return;
+
+  const focusFeedback = (target: HTMLElement): void => {
+    focusChromeSafeElement(root, target, "nearest");
+  };
+
+  const lockKnownCommit = (button: HTMLButtonElement | null): void => {
+    form?.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
+      "input, select, button",
+    ).forEach((control) => { control.disabled = true; });
+    if (button !== null) button.textContent = "Import saved";
+  };
+
+  const showRefreshOnlyRecovery = (
+    result: CsvImportCommitResult,
+    announcement: string,
+    button: HTMLButtonElement | null,
+  ): void => {
+    lockKnownCommit(button);
+    root.querySelector("[data-import-refresh-retry]")?.remove();
+    const recoveryHost = form?.isConnected && previewContainer.isConnected
+      ? previewContainer
+      : root.querySelector<HTMLElement>("#screen");
+    if (recoveryHost === null || recoveryHost === undefined) {
+      throw new Error("The confirmed import refresh recovery has no visible host.");
+    }
+    const recoveryCard = document.createElement("section");
+    recoveryCard.className = "card form-error import-refresh-recovery";
+    recoveryCard.dataset.importRefreshRetry = "";
+    recoveryCard.setAttribute("aria-labelledby", "import-refresh-retry-title");
+    recoveryCard.innerHTML = `<h4 id="import-refresh-retry-title" tabindex="-1">Import saved; review continuation needs attention</h4><p><strong>Do not import the CSV again.</strong> Retry only the receipt refresh; Hermes will not read, prepare, or commit the file again.</p><button class="secondary-button" type="button" data-import-refresh-retry-button>Retry receipt refresh</button><p class="helper-text" data-import-refresh-retry-status role="status" aria-live="polite" tabindex="-1"></p>`;
+    recoveryHost.append(recoveryCard);
+    const retry = recoveryCard.querySelector<HTMLButtonElement>(
+      "button[data-import-refresh-retry-button]",
+    );
+    const retryStatus = recoveryCard.querySelector<HTMLElement>(
+      "[data-import-refresh-retry-status]",
+    );
+    if (retry === null || retryStatus === null) {
+      throw new Error("The confirmed import refresh recovery could not be created.");
+    }
+    retry.addEventListener("click", async () => {
+      retry.disabled = true;
+      recoveryCard.setAttribute("aria-busy", "true");
+      retryStatus.textContent = "Reloading only the confirmed immutable receipt.";
+      try {
+        await refresh(result, announcement);
+      } catch {
+        if (!recoveryCard.isConnected) return;
+        retry.disabled = false;
+        recoveryCard.removeAttribute("aria-busy");
+        retryStatus.textContent = "Receipt refresh could not finish. Try again; do not import the CSV again.";
+        focusFeedback(retryStatus);
+      }
+    });
+    const heading = recoveryCard.querySelector<HTMLElement>("#import-refresh-retry-title");
+    if (heading !== null) focusFeedback(heading);
+  };
+
+  const settle = async (state: CsvCommitRecoveryState): Promise<void> => {
+    let result: CsvImportCommitResult;
+    try {
+      result = await application.commitCsvSafely(state.prepared);
+    } catch (error) {
+      if (recovery.current !== state) return;
+      if (error instanceof JournalImportError || error instanceof CsvImportRolledBackError) {
+        // Known terminal outcome: restore ordinary capture with its message.
+        recovery.clear(error.message);
+        rerender();
+        return;
+      }
+      // Unknown outcome: keep the exact command locked for status recovery.
+      recovery.markUncertain();
+      rerender();
+      return;
+    }
+    if (recovery.current !== state) return;
+    recovery.clear();
+    const alreadyPresent = result.receipt.acceptedRows - result.receipt.executionCount;
+    const reconciliation =
+      `${countNoun(result.receipt.acceptedRows, "accepted row")} = ` +
+      `${countNoun(result.receipt.executionCount, "new or restored execution version")} + ` +
+      countNoun(alreadyPresent, "already-present row");
+    const announcement = result.outcome === "duplicate"
+      ? `This exact CSV was already imported; its existing receipt records ${reconciliation}. No records were duplicated.`
+      : `${reconciliation}; reversible receipt created.`;
+    try {
+      await refresh(result, announcement);
+    } catch {
+      showRefreshOnlyRecovery(result, announcement, null);
+    }
+  };
+
+  const renderCommitRecovery = (state: CsvCommitRecoveryState): void => {
+    form?.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
+      "input, select, button",
+    ).forEach((control) => { control.disabled = true; });
+    const committing = state.status === "committing";
+    previewContainer.innerHTML = `<section class="card form-error import-commit-recovery" data-import-commit-recovery aria-labelledby="import-commit-recovery-title">
+      <h4 id="import-commit-recovery-title" tabindex="-1">Confirm this exact import</h4>
+      <p><strong>Do not choose or prepare the file again.</strong> Hermes could not confirm whether this exact CSV import committed. Check its status; Hermes will not read or prepare the file again.</p>
+      <button class="secondary-button" type="button" data-import-commit-recovery-button ${committing ? "disabled" : ""}>${committing ? "Checking import status…" : "Check import status"}</button>
+      <p class="helper-text" data-import-commit-recovery-status role="status" aria-live="polite" tabindex="-1"></p>
+    </section>`;
+    const retryButton = previewContainer.querySelector<HTMLButtonElement>(
+      "[data-import-commit-recovery-button]",
+    );
+    const retryStatus = previewContainer.querySelector<HTMLElement>(
+      "[data-import-commit-recovery-status]",
+    );
+    retryButton?.addEventListener("click", () => {
+      if (recovery.current !== state || retryButton.disabled) return;
+      recovery.markCommitting();
+      retryButton.disabled = true;
+      retryButton.textContent = "Checking import status…";
+      if (retryStatus !== null) {
+        retryStatus.textContent = "Checking this exact prepared import; the file is not read again.";
+      }
+      void settle(state);
+    });
+    status.textContent = "Import status unconfirmed. Only this exact prepared import can be checked.";
+  };
+
+  if (recovery.current !== null) {
+    renderCommitRecovery(recovery.current);
+    return;
+  }
+  const fileInput = root.querySelector<HTMLInputElement>("#import-file");
+  if (!form || !fileInput) return;
+  if (recovery.notice !== null) {
+    status.textContent = recovery.notice;
+    recovery.consumeNotice();
+  }
 
   let rawInput: string | null = null;
   let sourceName: string | null = null;
   let prepared: PreparedCsvImport | null = null;
   let previewGeneration = 0;
   let previewing = false;
-
-  const focusFeedback = (target: HTMLElement): void => {
-    focusChromeSafeElement(root, target, "nearest");
-  };
 
   const clearPreparedFile = (): void => {
     prepared = null;
@@ -154,79 +320,28 @@ export function bindImportForm(
     const commitButton = previewContainer.querySelector<HTMLButtonElement>("#commit-import");
     commitButton?.addEventListener("click", async (event) => {
       const button = event.currentTarget;
-      if (!(button instanceof HTMLButtonElement) || prepared === null) return;
-      button.disabled = true;
-      status.textContent = "Writing one atomic journal transaction…";
-      let result: CsvImportCommitResult;
+      if (
+        !(button instanceof HTMLButtonElement)
+        || prepared === null
+        || recovery.current !== null
+      ) return;
+      const state = recovery.begin(prepared);
+      // Lock before the first store call: the recovery-only surface replaces
+      // every fresh capture control synchronously for the entire committing
+      // and uncertain window. The exact frozen state object is preserved.
       try {
-        result = await application.commitCsv(prepared);
-      } catch (error) {
-        button.disabled = false;
-        status.textContent = error instanceof Error ? error.message : "The import was rolled back after an unexpected error.";
+        rerender();
+      } catch {
+        // The lock could not be established, so no store call may follow.
+        // This is a known non-start: clear the pending state, restore ordinary
+        // capture, and say plainly that nothing was written.
+        recovery.clear(
+          "The import could not start safely. Nothing was written; preview the CSV and try again.",
+        );
+        rerender();
         return;
       }
-      const alreadyPresent = result.receipt.acceptedRows - result.receipt.executionCount;
-      const reconciliation =
-        `${countNoun(result.receipt.acceptedRows, "accepted row")} = ` +
-        `${countNoun(result.receipt.executionCount, "new or restored execution version")} + ` +
-        countNoun(alreadyPresent, "already-present row");
-      const announcement = result.outcome === "duplicate"
-        ? `This exact CSV was already imported; its existing receipt records ${reconciliation}. No records were duplicated.`
-        : `${reconciliation}; reversible receipt created.`;
-      status.textContent = announcement;
-
-      const lockKnownCommit = (): void => {
-        form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
-          "input, select, button",
-        ).forEach((control) => { control.disabled = true; });
-        button.textContent = "Import saved";
-      };
-      const showRefreshOnlyRecovery = (): void => {
-        lockKnownCommit();
-        root.querySelector("[data-import-refresh-retry]")?.remove();
-        const recoveryHost = form.isConnected && previewContainer.isConnected
-          ? previewContainer
-          : root.querySelector<HTMLElement>("#screen");
-        if (recoveryHost === null) {
-          throw new Error("The confirmed import refresh recovery has no visible host.");
-        }
-        const recovery = document.createElement("section");
-        recovery.className = "card form-error import-refresh-recovery";
-        recovery.dataset.importRefreshRetry = "";
-        recovery.setAttribute("aria-labelledby", "import-refresh-retry-title");
-        recovery.innerHTML = `<h4 id="import-refresh-retry-title" tabindex="-1">Import saved; review continuation needs attention</h4><p><strong>Do not import the CSV again.</strong> Retry only the receipt refresh; Hermes will not read, prepare, or commit the file again.</p><button class="secondary-button" type="button" data-import-refresh-retry-button>Retry receipt refresh</button><p class="helper-text" data-import-refresh-retry-status role="status" aria-live="polite" tabindex="-1"></p>`;
-        recoveryHost.append(recovery);
-        const retry = recovery.querySelector<HTMLButtonElement>(
-          "button[data-import-refresh-retry-button]",
-        );
-        const retryStatus = recovery.querySelector<HTMLElement>(
-          "[data-import-refresh-retry-status]",
-        );
-        if (retry === null || retryStatus === null) {
-          throw new Error("The confirmed import refresh recovery could not be created.");
-        }
-        retry.addEventListener("click", async () => {
-          retry.disabled = true;
-          recovery.setAttribute("aria-busy", "true");
-          retryStatus.textContent = "Reloading only the confirmed immutable receipt.";
-          try {
-            await refresh(result, announcement);
-          } catch {
-            if (!recovery.isConnected) return;
-            retry.disabled = false;
-            recovery.removeAttribute("aria-busy");
-            retryStatus.textContent = "Receipt refresh could not finish. Try again; do not import the CSV again.";
-            focusFeedback(retryStatus);
-          }
-        });
-        const heading = recovery.querySelector<HTMLElement>("#import-refresh-retry-title");
-        if (heading !== null) focusFeedback(heading);
-      };
-      try {
-        await refresh(result, announcement);
-      } catch {
-        showRefreshOnlyRecovery();
-      }
+      await settle(state);
     });
     if (focusField !== undefined) {
       const target = next.preview.status === "ready"

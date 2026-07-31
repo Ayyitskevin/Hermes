@@ -20,9 +20,11 @@ import type {
   JournalReviewTermRecord,
   JournalTradeReviewRecord,
   JournalWorkspaceRecord,
+  PreparedCsvImport,
   UnacknowledgedManualExecution,
 } from "../application/journal-store";
 import { prepareDailyJournalEntry } from "../application/prepare-daily-journal";
+import { verifyPreparedCsvImport } from "../application/prepare-csv-import";
 import {
   manualExecutionSourcePayloadHash,
   type PreparedManualExecution,
@@ -87,6 +89,330 @@ export type SessionLegacyManualSubmission = Omit<
   SessionManualSubmission,
   "revision" | "command"
 >;
+
+export interface SessionCsvImportBinding {
+  /**
+   * Receipt-owned exact import identity. Legacy payloads carry explicit
+   * null/null: valid history, never exact recovery proof. Identity is never
+   * retrofitted from display, execution, or normalized-row fields.
+   */
+  readonly revision: string | null;
+  readonly command: PreparedCsvImport | null;
+  /**
+   * Durable commit anchor: the receipt ordinal mixed into the receipt ID at
+   * commit. Legacy payloads carry an explicit null; it is never inferred.
+   */
+  readonly receiptOrdinal: number | null;
+  /**
+   * Digest of every immutable receipt result fact except rolledBackAtUs.
+   * Count/result drift on any nonlegacy receipt fails anchor validation,
+   * regardless of how much surrounding history exists.
+   */
+  readonly receiptFactsSha256: string | null;
+}
+
+/** Canonical digest of one receipt's immutable result facts. */
+export function sessionCsvReceiptFactsSha256(receipt: JournalImportReceipt): string {
+  return sha256Hex(JSON.stringify([
+    "hermes-csv-import-receipt-facts-v1",
+    receipt.accountId,
+    receipt.accountName,
+    receipt.sourceName,
+    receipt.importedAtUs,
+    receipt.sourceRows,
+    receipt.acceptedRows,
+    receipt.rejectedRows,
+    receipt.skippedRows,
+    receipt.warningCount,
+    receipt.executionCount,
+  ]));
+}
+
+/**
+ * Independently recomputes the receipt ID from the binding's revision, the
+ * receipt's recorded time, and the durable commit ordinal. A binding that
+ * only agrees with mutable index/binding fields fails closed.
+ */
+export function sessionCsvReceiptAnchorMatches(
+  receipt: JournalImportReceipt,
+  binding: SessionCsvImportBinding,
+): boolean {
+  if (
+    binding.revision === null
+    || binding.command === null
+    || binding.receiptOrdinal === null
+    || binding.receiptFactsSha256 === null
+  ) {
+    return false;
+  }
+  let recordedMs: bigint;
+  try {
+    if (!/^(?:0|[1-9][0-9]*)$/.test(receipt.importedAtUs)) return false;
+    const micros = BigInt(receipt.importedAtUs);
+    // The anchor only holds for exact nonnegative millisecond multiples; a
+    // non-aligned timestamp can never alias the same receipt ID.
+    if (micros < 0n || micros % 1_000n !== 0n) return false;
+    recordedMs = micros / 1_000n;
+  } catch {
+    return false;
+  }
+  return binding.receiptFactsSha256 === sessionCsvReceiptFactsSha256(receipt)
+    && receipt.id === `session-receipt:${sha256Hex(
+      `${binding.revision}:${String(recordedMs)}:${binding.receiptOrdinal}`,
+    )}`;
+}
+
+export function epochMicroseconds(instant: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(instant);
+  if (match === null) throw new Error(`Unsupported execution timestamp: ${instant}`);
+  const milliseconds = Date.parse(`${match[1]}.000Z`);
+  if (!Number.isSafeInteger(milliseconds) || milliseconds < 0) {
+    throw new Error(`Execution timestamp is outside the journal range: ${instant}`);
+  }
+  const fraction = match[2] ?? "";
+  if (/[^0]/.test(fraction.slice(6))) {
+    throw new Error("Execution timestamps may contain at most microsecond precision.");
+  }
+  return String(
+    (BigInt(milliseconds) / 1000n) * 1_000_000n + BigInt(fraction.slice(0, 6).padEnd(6, "0")),
+  );
+}
+
+export function feeMinor(value: string, exponent: number): string {
+  const [whole = "0", fraction = ""] = value.split(".", 2);
+  if (/[^0]/.test(fraction.slice(exponent))) {
+    throw new Error("Fee precision exceeds the selected currency's minor unit.");
+  }
+  return `${whole}${fraction.slice(0, exponent).padEnd(exponent, "0")}`.replace(/^0+(?=[0-9])/, "");
+}
+
+interface SessionCsvExpectedRow {
+  readonly sourceIdentity: string;
+  readonly payloadHash: string;
+  readonly instrumentId: string;
+  readonly occurredAtUs: string;
+  readonly side: "BUY" | "SELL";
+  readonly positionEffect: "AUTO" | "OPEN" | "CLOSE";
+  readonly quantity: string;
+  readonly price: string;
+  readonly quoteCurrency: string;
+  readonly fee: { readonly costMinor: string; readonly minorUnit: number } | null;
+}
+
+export interface SessionCsvFactContext {
+  readonly workspace: JournalWorkspaceRecord | null;
+  readonly accounts: readonly JournalAccountRecord[];
+  readonly instruments: readonly JournalInstrumentRecord[];
+  readonly activeExecutions: readonly SessionExecution[];
+  readonly inactiveExecutions:
+    | ReadonlyMap<string, SessionExecution>
+    | readonly (readonly [string, SessionExecution])[];
+  /** Total retained receipts; the provable no-prior-receipt case is exactly 1. */
+  readonly receiptCount: number;
+}
+
+function sameCsvRowFacts(
+  left: SessionCsvExpectedRow,
+  right: SessionCsvExpectedRow,
+): boolean {
+  return left.sourceIdentity === right.sourceIdentity
+    && left.payloadHash === right.payloadHash
+    && left.instrumentId === right.instrumentId
+    && left.occurredAtUs === right.occurredAtUs
+    && left.side === right.side
+    && left.positionEffect === right.positionEffect
+    && left.quantity === right.quantity
+    && left.price === right.price
+    && left.quoteCurrency === right.quoteCurrency
+    && (left.fee === null && right.fee === null
+      || (left.fee !== null && right.fee !== null
+        && left.fee.costMinor === right.fee.costMinor
+        && left.fee.minorUnit === right.fee.minorUnit));
+}
+
+/**
+ * Binds one receipt to the complete verified prepared command through actual
+ * current execution facts: account/instrument ownership, per-row fields,
+ * exact fees, occurrence multiplicity, and receipt count reconciliation.
+ * Stored payload hashes alone are never sufficient proof.
+ */
+export function sessionCsvReceiptFactsMatch(
+  context: SessionCsvFactContext,
+  receipt: JournalImportReceipt,
+  verified: PreparedCsvImport,
+): boolean {
+  const preview = verified.preview;
+  if (
+    context.workspace === null
+    || context.workspace.defaultCurrency !== verified.defaultCurrency
+    || context.workspace.timeZone !== verified.timeZone
+  ) {
+    return false;
+  }
+  const account = context.accounts.find((candidate) => candidate.id === receipt.accountId);
+  if (
+    account === undefined
+    || account.name !== verified.accountName
+    || account.baseCurrency !== verified.defaultCurrency
+    || receipt.accountName !== verified.accountName
+    || receipt.sourceName !== verified.sourceName
+    || receipt.sourceRows !== preview.totalDataRows
+    || receipt.acceptedRows !== preview.validRows
+    || receipt.rejectedRows !== preview.rejectedRows
+    || receipt.skippedRows !== preview.skippedRows
+  ) {
+    return false;
+  }
+  const expectedWarnings = preview.issues.filter((issue) => (
+    issue.severity === "warning"
+  )).length + (preview.validRows - receipt.executionCount);
+  if (
+    receipt.executionCount < 0
+    || receipt.executionCount > preview.validRows
+    || receipt.warningCount !== expectedWarnings
+  ) {
+    return false;
+  }
+
+  const fallbackOccurrences = new Map<string, number>();
+  const expected = new Map<string, { count: number; facts: SessionCsvExpectedRow }>();
+  for (const row of preview.rows) {
+    const instrument = context.instruments.find((candidate) => (
+      candidate.symbol === row.symbol && candidate.assetClass === "stock"
+    ));
+    const minorUnit = currencyMinorUnit(row.currency);
+    if (
+      instrument === undefined
+      || instrument.quoteCurrency !== verified.defaultCurrency
+      || instrument.multiplier !== "1"
+      || minorUnit === null
+    ) {
+      return false;
+    }
+    const fallbackHash = sha256Hex(JSON.stringify({
+      executedAt: row.executedAt,
+      side: row.side,
+      positionEffect: row.positionEffect,
+      quantity: row.quantity,
+      price: row.price,
+    }));
+    const occurrenceKey = `${instrument.id}:${fallbackHash}`;
+    const fallbackOrdinal = (fallbackOccurrences.get(occurrenceKey) ?? 0) + 1;
+    fallbackOccurrences.set(occurrenceKey, fallbackOrdinal);
+    const stableIdentity = row.executionId === null
+      ? `fingerprint:${fallbackHash}:${fallbackOrdinal}`
+      : `external:${row.executionId}`;
+    const sourceIdentity = row.executionId === null
+      ? `${account.id}:${instrument.id}:${stableIdentity}`
+      : `${account.id}:${stableIdentity}`;
+    const payloadHash = sha256Hex(JSON.stringify({
+      executionId: row.executionId,
+      symbol: row.symbol,
+      side: row.side,
+      positionEffect: row.positionEffect,
+      quantity: row.quantity,
+      price: row.price,
+      fee: row.fee,
+      currency: row.currency,
+      executedAt: row.executedAt,
+    }));
+    const costMinor = feeMinor(row.fee, minorUnit);
+    const rowFacts: SessionCsvExpectedRow = {
+      sourceIdentity,
+      payloadHash,
+      instrumentId: instrument.id,
+      occurredAtUs: epochMicroseconds(row.executedAt),
+      side: row.side === "buy" ? "BUY" : "SELL",
+      positionEffect: row.positionEffect === "unspecified"
+        ? "AUTO"
+        : row.positionEffect === "open" ? "OPEN" : "CLOSE",
+      quantity: row.quantity,
+      price: row.price,
+      quoteCurrency: row.currency,
+      fee: costMinor === "0" ? null : { costMinor, minorUnit },
+    };
+    const entry = expected.get(sourceIdentity);
+    if (entry !== undefined) {
+      // Repeated rows may only share an identity when their complete facts
+      // are identical; a colliding identity with different facts is no proof.
+      if (!sameCsvRowFacts(entry.facts, rowFacts)) return false;
+      entry.count += 1;
+    } else {
+      expected.set(sourceIdentity, { count: 1, facts: rowFacts });
+    }
+  }
+
+  const executionFactsMatch = (
+    execution: SessionExecution,
+    facts: SessionCsvExpectedRow,
+  ): boolean => (
+    execution.accountId === receipt.accountId
+    && execution.instrumentId === facts.instrumentId
+    && execution.occurredAtUs === facts.occurredAtUs
+    && execution.side === facts.side
+    && execution.positionEffect === facts.positionEffect
+    && execution.quantity === facts.quantity
+    && execution.price === facts.price
+    && execution.quoteCurrency === facts.quoteCurrency
+    && execution.multiplier === "1"
+    && execution.payloadHash === facts.payloadHash
+    && (facts.fee === null
+      ? execution.fees.length === 0
+      : execution.fees.length === 1
+        && execution.fees[0]?.category === "COMMISSION"
+        && execution.fees[0]?.currency === facts.quoteCurrency
+        && execution.fees[0]?.costMinor === facts.fee.costMinor
+        && execution.fees[0]?.minorUnit === facts.fee.minorUnit)
+  );
+
+    // With no prior receipts, every distinct expected identity's first
+    // occurrence must have been written by this import: executionCount equals
+    // the distinct identities, for active and rolled-back receipts alike.
+    // With receipt sharing or rollback history the Session model cannot prove
+    // equality, so it is enforced only in the provable case.
+    if (context.receiptCount === 1 && receipt.executionCount !== expected.size) {
+      return false;
+    }
+
+  if (receipt.rolledBackAtUs === null) {
+    const bound = new Map<string, number>();
+    let uniqueExecutions = 0;
+    for (const execution of context.activeExecutions) {
+      const occurrences = execution.receiptIds.filter((id) => id === receipt.id).length;
+      if (occurrences === 0) continue;
+      const entry = expected.get(execution.sourceIdentity);
+      if (entry === undefined || !executionFactsMatch(execution, entry.facts)) {
+        return false;
+      }
+      uniqueExecutions += 1;
+      bound.set(execution.sourceIdentity, (bound.get(execution.sourceIdentity) ?? 0) + occurrences);
+    }
+    return uniqueExecutions >= receipt.executionCount
+      && uniqueExecutions <= preview.validRows
+      && bound.size === expected.size
+      && [...expected].every(([key, entry]) => bound.get(key) === entry.count);
+  }
+
+  // A rolled-back receipt released its exclusively owned executions to
+  // inactive history; every expected row must still resolve on full facts.
+  const inactive = context.inactiveExecutions instanceof Map
+    ? context.inactiveExecutions
+    : new Map(context.inactiveExecutions);
+  for (const [sourceIdentity, entry] of expected) {
+    const inactiveExecution = inactive.get(sourceIdentity);
+    const activeExecution = context.activeExecutions.find((execution) => (
+      execution.sourceIdentity === sourceIdentity
+    ));
+    const resolved = inactiveExecution !== undefined
+        && executionFactsMatch(inactiveExecution, entry.facts)
+      ? inactiveExecution
+      : activeExecution !== undefined && executionFactsMatch(activeExecution, entry.facts)
+        ? activeExecution
+        : undefined;
+    if (resolved === undefined) return false;
+  }
+  return true;
+}
 
 export interface SessionReviewSubmission {
   readonly revision: string;
@@ -174,6 +500,8 @@ export interface SessionJournalState {
    * persistence. Active receipts never appear here.
    */
   readonly rollbackReasons: ReadonlyMap<string, string | null>;
+  /** One receipt-owned exact identity per retained import receipt. */
+  readonly csvImportBindings: ReadonlyMap<string, SessionCsvImportBinding>;
   readonly reviewVersions: readonly JournalTradeReviewRecord[];
   readonly reviewHeads: ReadonlyMap<string, string>;
   readonly reviewTerms: readonly JournalReviewTermRecord[];
@@ -195,7 +523,7 @@ export interface SessionJournalState {
 
 export interface SessionJournalPayload {
   readonly adapter: "browser-session";
-  readonly stateVersion: 4;
+  readonly stateVersion: 5;
   readonly workspace: JournalWorkspaceRecord | null;
   readonly accounts: readonly JournalAccountRecord[];
   readonly instruments: readonly JournalInstrumentRecord[];
@@ -206,6 +534,8 @@ export interface SessionJournalPayload {
   readonly manualSubmissions: readonly (readonly [string, SessionManualSubmission])[];
   /** Canonical receipt-ID order; exactly one entry per rolled-back receipt. */
   readonly rollbackReasons: readonly (readonly [string, string | null])[];
+  /** Canonical receipt-ID order; exactly one binding per retained receipt. */
+  readonly csvImportBindings: readonly (readonly [string, SessionCsvImportBinding])[];
   readonly reviewVersions: readonly JournalTradeReviewRecord[];
   readonly reviewHeads: readonly (readonly [string, string])[];
   readonly reviewTerms: readonly JournalReviewTermRecord[];
@@ -226,8 +556,15 @@ export interface SessionJournalPayload {
     readonly nextReceiptOrdinal: string;
   };
 }
-export type SessionJournalPayloadV3 = Omit<
+export type SessionJournalPayloadV4 = Omit<
   SessionJournalPayload,
+  | "stateVersion"
+  | "csvImportBindings"
+> & {
+  readonly stateVersion: 4;
+};
+export type SessionJournalPayloadV3 = Omit<
+  SessionJournalPayloadV4,
   | "stateVersion"
   | "manualSubmissions"
   | "rollbackReasons"
@@ -258,6 +595,7 @@ export type SessionJournalPayloadV2 = Omit<
 /** Any restorable source payload, before migration to the canonical version. */
 export type SessionJournalSourcePayload =
   | SessionJournalPayload
+  | SessionJournalPayloadV4
   | SessionJournalPayloadV3
   | SessionJournalPayloadV2;
 
@@ -283,7 +621,7 @@ export class SessionRestoreValidationError extends Error {
 export interface VerifiedSessionRestoreCandidate {
   readonly archive: JournalArchive;
   readonly payload: SessionJournalPayload;
-  readonly sourcePayloadVersion: 2 | 3 | 4;
+  readonly sourcePayloadVersion: 2 | 3 | 4 | 5;
   readonly ledger: JournalLedgerSnapshot;
   readonly summary: JournalArchiveSummary;
   readonly stateSha256: string;
@@ -333,7 +671,7 @@ export function sessionJournalPayloadFromState(
 ): SessionJournalPayload {
   return {
     adapter: "browser-session",
-    stateVersion: 4,
+    stateVersion: 5,
     workspace: state.workspace,
     accounts: byId(state.accounts),
     instruments: byId(state.instruments),
@@ -341,6 +679,7 @@ export function sessionJournalPayloadFromState(
     inactiveExecutions: byKey(state.inactiveExecutions.entries()),
     receipts: byId(state.receipts),
     receiptByRevision: byKey(state.receiptByRevision.entries()),
+    csvImportBindings: byKey(state.csvImportBindings.entries()),
     manualSubmissions: byKey(state.manualSubmissions.entries()),
     rollbackReasons: byKey(state.rollbackReasons.entries()),
     reviewVersions: byId(state.reviewVersions),
@@ -478,7 +817,9 @@ function isEmptySessionJournalBasePayload(
     && payload.receipts.length === 0
     && payload.receiptByRevision.length === 0
     && payload.manualSubmissions.length === 0
-    && (payload.stateVersion !== 4 || payload.rollbackReasons.length === 0)
+    && ((payload.stateVersion !== 4 && payload.stateVersion !== 5)
+      || payload.rollbackReasons.length === 0)
+    && (payload.stateVersion !== 5 || payload.csvImportBindings.length === 0)
     && payload.reviewVersions.length === 0
     && payload.reviewHeads.length === 0
     && payload.reviewTerms.length === 0
@@ -750,6 +1091,35 @@ const rollbackReasonText: Validator = (value, label) => {
     throw new Error(label + " must be normalized text of 3-500 characters.");
   }
 };
+const unknownRecord: Validator = (value, label) => {
+  if (!isRecord(value)) throw new Error(label + " must be an object.");
+};
+// Structural gate only: restore semantics re-run full command verification.
+const csvCommandShape = objectShape({
+  revision: hash,
+  sourceName: text,
+  accountName: text,
+  timeZone: text,
+  defaultCurrency: currency,
+  rawInput: (value, label) => boundedString(value, label, 6_000_000),
+  mapping: nullable(objectShape({
+    executionId: nullable(safeCount),
+    symbol: nullable(safeCount),
+    side: nullable(safeCount),
+    quantity: nullable(safeCount),
+    price: nullable(safeCount),
+    fee: nullable(safeCount),
+    currency: nullable(safeCount),
+    executedAt: nullable(safeCount),
+  })),
+  preview: unknownRecord,
+});
+const csvImportBindingShape = objectShape({
+  revision: nullable(hash),
+  command: nullable(csvCommandShape),
+  receiptOrdinal: nullable(safeCount),
+  receiptFactsSha256: nullable(hash),
+});
 const reviewTermShape = objectShape({
   id: identifier,
   category: oneOf("setup", "mistake", "emotion", "tag"),
@@ -906,7 +1276,7 @@ const payloadShapeV3 = objectShape({
   }),
 });
 
-const payloadShape = objectShape({
+const payloadShapeV4 = objectShape({
   adapter: oneOf("browser-session"),
   stateVersion: oneOf(4),
   workspace: nullable(workspaceShape),
@@ -916,6 +1286,40 @@ const payloadShape = objectShape({
   inactiveExecutions: arrayOf(tupleOf(identifier, executionShape)),
   receipts: arrayOf(receiptShape),
   receiptByRevision: arrayOf(tupleOf(hash, identifier)),
+  manualSubmissions: arrayOf(tupleOf(hash, manualSubmissionShapeV4)),
+  rollbackReasons: arrayOf(tupleOf(identifier, nullable(rollbackReasonText))),
+  reviewVersions: arrayOf(reviewShape),
+  reviewHeads: arrayOf(tupleOf(identifier, identifier)),
+  reviewTerms: arrayOf(reviewTermShape),
+  playbooks: arrayOf(playbookShape),
+  playbookDefinitionIdentities: arrayOf(playbookDefinitionIdentityShape),
+  playbookDefinitionVersions: arrayOf(playbookDefinitionVersionShape),
+  playbookDefinitionHeads: arrayOf(tupleOf(hash, hash)),
+  playbookDefinitionSubmissions: arrayOf(tupleOf(hash, playbookDefinitionSubmissionShape)),
+  reviewSubmissions: arrayOf(tupleOf(hash, reviewSubmissionShape)),
+  dailyEntryVersions: arrayOf(dailyEntryShape),
+  dailyEntryHeads: arrayOf(tupleOf(text, dailyIdentifier)),
+  dailyEntrySubmissions: arrayOf(tupleOf(hash, dailyEntrySubmissionShape)),
+  counters: objectShape({
+    lastReviewRecordedAtMs: canonicalCounter,
+    lastDailyEntryRecordedAtMs: canonicalCounter,
+    lastPlaybookDefinitionRecordedAtMs: canonicalCounter,
+    nextExecutionSequence: canonicalCounter,
+    nextReceiptOrdinal: canonicalCounter,
+  }),
+});
+
+const payloadShape = objectShape({
+  adapter: oneOf("browser-session"),
+  stateVersion: oneOf(5),
+  workspace: nullable(workspaceShape),
+  accounts: arrayOf(accountShape),
+  instruments: arrayOf(instrumentShape),
+  activeExecutions: arrayOf(executionShape),
+  inactiveExecutions: arrayOf(tupleOf(identifier, executionShape)),
+  receipts: arrayOf(receiptShape),
+  receiptByRevision: arrayOf(tupleOf(hash, identifier)),
+  csvImportBindings: arrayOf(tupleOf(identifier, csvImportBindingShape)),
   manualSubmissions: arrayOf(tupleOf(hash, manualSubmissionShapeV4)),
   rollbackReasons: arrayOf(tupleOf(identifier, nullable(rollbackReasonText))),
   reviewVersions: arrayOf(reviewShape),
@@ -958,8 +1362,11 @@ function assertPayloadOrder(
   assertStrictOrder(payload.receipts.map((value) => value.id), "Import receipts");
   assertStrictOrder(payload.receiptByRevision.map(([key]) => key), "Receipt revision index");
   assertStrictOrder(payload.manualSubmissions.map(([key]) => key), "Manual submission index");
-  if (payload.stateVersion === 4) {
+  if (payload.stateVersion === 4 || payload.stateVersion === 5) {
     assertStrictOrder(payload.rollbackReasons.map(([key]) => key), "Rollback reason index");
+  }
+  if (payload.stateVersion === 5) {
+    assertStrictOrder(payload.csvImportBindings.map(([key]) => key), "CSV import bindings");
   }
   assertStrictOrder(payload.reviewVersions.map((value) => value.id), "Review versions");
   assertStrictOrder(payload.reviewHeads.map(([key]) => key), "Review heads");
@@ -1235,7 +1642,7 @@ function assertTradeReviewRevision(
 }
 
 function assertPlaybookDefinitionSemantics(
-  payload: SessionJournalPayload | SessionJournalPayloadV3,
+  payload: SessionJournalPayload | SessionJournalPayloadV4 | SessionJournalPayloadV3,
 ): void {
   const identities = new Map(
     payload.playbookDefinitionIdentities.map((identity) => [identity.id, identity]),
@@ -1380,7 +1787,7 @@ function assertPlaybookDefinitionSemantics(
 }
 
 function assertManualSubmissionEvidence(
-  payload: SessionJournalPayload,
+  payload: SessionJournalPayload | SessionJournalPayloadV4,
   submissionId: string,
   submission: SessionManualSubmission,
   execution: SessionExecution,
@@ -1572,6 +1979,14 @@ function assertPayloadSemantics(
     ) {
       throw new Error("An import receipt has inconsistent row counts.");
     }
+    // Receipt times are durable millisecond recordings; nothing finer may
+    // alias them.
+    if (
+      BigInt(receipt.importedAtUs) % 1_000n !== 0n
+      || (receipt.rolledBackAtUs !== null && BigInt(receipt.rolledBackAtUs) % 1_000n !== 0n)
+    ) {
+      throw new Error("An import receipt time is not an exact millisecond recording.");
+    }
     if (
       receipt.rolledBackAtUs !== null
       && BigInt(receipt.rolledBackAtUs) < BigInt(receipt.importedAtUs)
@@ -1588,7 +2003,7 @@ function assertPayloadSemantics(
     }
   }
 
-  if (payload.stateVersion === 4) {
+  if (payload.stateVersion === 4 || payload.stateVersion === 5) {
     const rollbackReasonReceiptIds = new Set(payload.rollbackReasons.map(([key]) => key));
     for (const [receiptId] of payload.rollbackReasons) {
       const receipt = receipts.get(receiptId);
@@ -1599,6 +2014,104 @@ function assertPayloadSemantics(
     for (const receipt of payload.receipts) {
       if (receipt.rolledBackAtUs !== null && !rollbackReasonReceiptIds.has(receipt.id)) {
         throw new Error("A rolled-back receipt is missing its rollback reason entry.");
+      }
+    }
+  }
+
+  if (payload.stateVersion === 5) {
+    const bindingByReceiptId = new Map(payload.csvImportBindings);
+    if (bindingByReceiptId.size !== payload.csvImportBindings.length) {
+      throw new Error("CSV import bindings contain duplicate receipts.");
+    }
+    const nextReceiptOrdinal = BigInt(payload.counters.nextReceiptOrdinal);
+    const anchorOrdinals = new Set<bigint>();
+    for (const [receiptId, binding] of payload.csvImportBindings) {
+      if (!receipts.has(receiptId)) {
+        throw new Error("A CSV import binding references a missing receipt.");
+      }
+      if (
+        (
+          binding.revision === null
+          || binding.command === null
+          || binding.receiptOrdinal === null
+          || binding.receiptFactsSha256 === null
+        )
+        && (
+          binding.revision !== null
+          || binding.command !== null
+          || binding.receiptOrdinal !== null
+          || binding.receiptFactsSha256 !== null
+        )
+      ) {
+        throw new Error("A CSV import binding's exact identity is incomplete.");
+      }
+      if (
+        binding.command !== null
+        && binding.revision !== null
+        && binding.receiptOrdinal !== null
+        && binding.receiptFactsSha256 !== null
+      ) {
+        // Anchors are unique and bounded by the durable counter; failed
+        // commits may burn ordinals, so contiguity is never required.
+        const anchorOrdinal = BigInt(binding.receiptOrdinal);
+        if (anchorOrdinals.has(anchorOrdinal) || anchorOrdinal >= nextReceiptOrdinal) {
+          throw new Error("A CSV import binding anchor ordinal is not unique and bounded.");
+        }
+        anchorOrdinals.add(anchorOrdinal);
+        let verifiedBinding: PreparedCsvImport;
+        try {
+          verifiedBinding = verifyPreparedCsvImport(binding.command);
+        } catch (error) {
+          throw new Error(
+            "A CSV import binding command does not bind its exact verified preview.",
+            { cause: error },
+          );
+        }
+        if (
+          verifiedBinding.revision !== binding.revision
+          || !sameJson(verifiedBinding, binding.command)
+        ) {
+          throw new Error("A CSV import binding conflicts with its verified command identity.");
+        }
+        const boundReceipt = receipts.get(receiptId);
+        if (
+          boundReceipt === undefined
+          || !sessionCsvReceiptAnchorMatches(boundReceipt, binding)
+        ) {
+          throw new Error("A CSV import binding does not match its receipt commit anchor.");
+        }
+        // The binding must also match the receipt's actual execution facts:
+        // a mutated ledger can never ride a self-consistent archive in.
+        if (
+          !sessionCsvReceiptFactsMatch(
+            {
+              workspace: payload.workspace,
+              accounts: payload.accounts,
+              instruments: payload.instruments,
+              activeExecutions: payload.activeExecutions,
+              inactiveExecutions: payload.inactiveExecutions,
+              receiptCount: payload.receipts.length,
+            },
+            boundReceipt,
+            verifiedBinding,
+          )
+        ) {
+          throw new Error("A CSV import binding does not match its receipt's execution facts.");
+        }
+      }
+    }
+    for (const receipt of payload.receipts) {
+      if (!bindingByReceiptId.has(receipt.id)) {
+        throw new Error("An import receipt is missing its exact identity binding.");
+      }
+    }
+    for (const [revision, receiptId] of payload.receiptByRevision) {
+      const binding = bindingByReceiptId.get(receiptId);
+      if (binding === undefined) {
+        throw new Error("The receipt index references an unbound receipt.");
+      }
+      if (binding.revision !== null && binding.revision !== revision) {
+        throw new Error("The receipt index conflicts with a receipt's exact identity binding.");
       }
     }
   }
@@ -1618,8 +2131,8 @@ function assertPayloadSemantics(
     ) {
       throw new Error("A manual submission has inconsistent execution ownership.");
     }
-    if (payload.stateVersion === 4) {
-      // stateVersion 4 narrows the payload, not the loop variable's element type.
+    if (payload.stateVersion === 4 || payload.stateVersion === 5) {
+      // stateVersion 4/5 narrows the payload, not the loop variable's element type.
       assertManualSubmissionEvidence(
         payload,
         submissionId,
@@ -1982,7 +2495,7 @@ function migrateSessionJournalPayloadV2(
  */
 function migrateSessionJournalPayloadV3(
   payload: SessionJournalPayloadV3,
-): SessionJournalPayload {
+): SessionJournalPayloadV4 {
   return {
     ...payload,
     stateVersion: 4,
@@ -1993,6 +2506,28 @@ function migrateSessionJournalPayloadV3(
       .filter((receipt) => receipt.rolledBackAtUs !== null)
       .map((receipt) => [receipt.id, null] as const)
       .sort(([left], [right]) => stableCompare(left, right)),
+  };
+}
+
+/**
+ * v5 introduces receipt-owned exact import identity. Legacy receipts gain
+ * explicit null/null bindings only: valid history, never exact proof, and
+ * never retrofitted from display, execution, or normalized-row fields.
+ */
+function migrateSessionJournalPayloadV4(
+  payload: SessionJournalPayloadV4,
+): SessionJournalPayload {
+  return {
+    ...payload,
+    stateVersion: 5,
+    csvImportBindings: payload.receipts.map((receipt) => (
+      [receipt.id, {
+        revision: null,
+        command: null,
+        receiptOrdinal: null,
+        receiptFactsSha256: null,
+      }] as const
+    )),
   };
 }
 
@@ -2013,11 +2548,12 @@ export function verifySessionJournalRestore(
     archive.payload.kind !== "browser-session-state"
     || (archive.payload.version !== 2
       && archive.payload.version !== 3
-      && archive.payload.version !== 4)
+      && archive.payload.version !== 4
+      && archive.payload.version !== 5)
   ) {
     throw new SessionRestoreValidationError(
       "unsupported_payload",
-      "The browser journal restores browser-session-state version 2, 3, or 4 exports.",
+      "The browser journal restores browser-session-state version 2, 3, 4, or 5 exports.",
     );
   }
   const sourcePayloadVersion = archive.payload.version;
@@ -2046,8 +2582,11 @@ export function verifySessionJournalRestore(
     } else if (sourcePayloadVersion === 3) {
       payloadShapeV3(archive.payload.data, "Browser session v3 payload");
       sourcePayload = archive.payload.data as unknown as SessionJournalPayloadV3;
+    } else if (sourcePayloadVersion === 4) {
+      payloadShapeV4(archive.payload.data, "Browser session v4 payload");
+      sourcePayload = archive.payload.data as unknown as SessionJournalPayloadV4;
     } else {
-      payloadShape(archive.payload.data, "Browser session v4 payload");
+      payloadShape(archive.payload.data, "Browser session v5 payload");
       sourcePayload = archive.payload.data as unknown as SessionJournalPayload;
     }
     sourceLedger = sessionJournalLedgerFromPayload(sourcePayload);
@@ -2076,12 +2615,18 @@ export function verifySessionJournalRestore(
   }
 
   const payload = sourcePayloadVersion === 2
-    ? migrateSessionJournalPayloadV3(
-      migrateSessionJournalPayloadV2(sourcePayload as SessionJournalPayloadV2),
+    ? migrateSessionJournalPayloadV4(
+      migrateSessionJournalPayloadV3(
+        migrateSessionJournalPayloadV2(sourcePayload as SessionJournalPayloadV2),
+      ),
     )
     : sourcePayloadVersion === 3
-      ? migrateSessionJournalPayloadV3(sourcePayload as SessionJournalPayloadV3)
-      : sourcePayload as SessionJournalPayload;
+      ? migrateSessionJournalPayloadV4(
+        migrateSessionJournalPayloadV3(sourcePayload as SessionJournalPayloadV3),
+      )
+      : sourcePayloadVersion === 4
+        ? migrateSessionJournalPayloadV4(sourcePayload as SessionJournalPayloadV4)
+        : sourcePayload as SessionJournalPayload;
   let ledger: JournalLedgerSnapshot;
   let summary: JournalArchiveSummary;
   try {

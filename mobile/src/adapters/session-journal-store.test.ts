@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { prepareCsvImport } from "../application/prepare-csv-import";
 import type { JournalPlaybookDefinitionRecord } from "../application/journal-store";
+import { JournalImportError } from "../application/journal-store";
 import { JournalManualExecutionError } from "../application/journal-store";
 import { preparePlaybookDefinition } from "../application/prepare-playbook-definition";
 import {
@@ -9,6 +10,11 @@ import {
   type ManualExecutionInput,
 } from "../application/prepare-manual-execution";
 import { SessionJournalStore } from "./session-journal-store";
+import {
+  sessionCsvReceiptAnchorMatches,
+  sessionCsvReceiptFactsMatch,
+  type SessionJournalPayload,
+} from "./session-journal-restore";
 
 const IMPORT_A = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
   + "fill-1,AAPL,BUY,1,100,0,USD,2026-07-01T13:30:00Z";
@@ -186,6 +192,329 @@ describe("browser session journal ownership", () => {
     } finally {
       await source.close();
       await restored.close();
+    }
+  });
+
+  it("proves exact CSV import evidence only through independently bound receipts", async () => {
+    const store = new SessionJournalStore();
+    try {
+      const command = prepared(IMPORT_A, "fills.csv");
+      const committed = await store.commitCsvImport(command);
+      const ledgerBefore = JSON.stringify(await store.load());
+
+      const evidence = await store.loadCsvImportCommitEvidence(command);
+      if (evidence?.status !== "active") throw new Error("Expected active exact evidence.");
+      expect(evidence.receipt.id).toBe(committed.receipt.id);
+      expect(evidence.ledger.imports.map((receipt) => receipt.id))
+        .toEqual([committed.receipt.id]);
+
+      // Zero matches for another exact command is no proof.
+      await expect(store.loadCsvImportCommitEvidence(prepared(IMPORT_B, "other.csv")))
+        .resolves.toBeNull();
+      // Changed identity fields never prove the frozen command.
+      await expect(store.loadCsvImportCommitEvidence(prepared(IMPORT_A, "renamed.csv")))
+        .resolves.toBeNull();
+      await expect(store.loadCsvImportCommitEvidence(prepareCsvImport({
+        rawInput: IMPORT_A,
+        sourceName: "fills.csv",
+        accountName: "Other brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      }))).resolves.toBeNull();
+      await expect(store.loadCsvImportCommitEvidence(prepareCsvImport({
+        rawInput: IMPORT_A,
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "UTC",
+        defaultCurrency: "USD",
+      }))).resolves.toBeNull();
+      await expect(store.loadCsvImportCommitEvidence(prepared(IMPORT_B, "fills.csv")))
+        .resolves.toBeNull();
+      // A tampered command is deterministic, never evidence.
+      await expect(store.loadCsvImportCommitEvidence({
+        ...command,
+        revision: "0".repeat(64),
+      })).rejects.toBeInstanceOf(JournalImportError);
+
+      // Evidence is read-only.
+      expect(JSON.stringify(await store.load())).toBe(ledgerBefore);
+
+      // Exact rolled-back classification stays distinct from active proof.
+      await store.rollbackImport(committed.receipt.id, "Import used the wrong account");
+      const rolledBack = await store.loadCsvImportCommitEvidence(command);
+      if (rolledBack?.status !== "rolled-back") {
+        throw new Error("Expected typed rolled-back evidence.");
+      }
+      expect(rolledBack.receipt.id).toBe(committed.receipt.id);
+
+      // Re-import after rollback proves the new active receipt again.
+      const reimported = await store.commitCsvImport(command);
+      expect(reimported.outcome).toBe("committed");
+      const reimportEvidence = await store.loadCsvImportCommitEvidence(command);
+      if (reimportEvidence?.status !== "active") {
+        throw new Error("Expected active evidence after re-import.");
+      }
+      expect(reimportEvidence.receipt.id).toBe(reimported.receipt.id);
+
+      // A rebound revision index is not proof, for evidence or commit.
+      const other = await store.commitCsvImport(prepared(IMPORT_B, "second.csv"));
+      const internals = store as unknown as {
+        receiptByRevision: Map<string, string>;
+      };
+      internals.receiptByRevision.set(command.revision, other.receipt.id);
+      await expect(store.loadCsvImportCommitEvidence(command)).resolves.toBeNull();
+      await expect(store.commitCsvImport(command)).rejects.toThrow(
+        /receipt index is inconsistent/,
+      );
+      // The genuinely indexed command still reconciles.
+      const otherEvidence = await store.loadCsvImportCommitEvidence(
+        prepared(IMPORT_B, "second.csv"),
+      );
+      expect(otherEvidence?.status).toBe("active");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("never reads the original CSV command after boundary verification", async () => {
+    const store = new SessionJournalStore();
+    try {
+      const command = prepared(IMPORT_A, "fills.csv");
+      const postVerificationGuard = (stack: string): boolean => (
+        !/verifyPreparedCsvImport|prepareCsvImport|csvImportRevision|previewGenericCsvImport|enforceLedgerCapabilities|enforceWorkspaceCurrency|Snapshot|cloneMapping|deepFreeze|validatedName/.test(
+          stack,
+        )
+      );
+      const proxied = new Proxy(command, {
+        get(target, property, receiver) {
+          const stack = new Error().stack ?? "";
+          if (postVerificationGuard(stack)) {
+            throw new Error(`Post-verification read of the original command: ${String(property)}`);
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      const committed = await store.commitCsvImport(proxied);
+      expect(committed.outcome).toBe("committed");
+      const duplicate = await store.commitCsvImport(proxied);
+      expect(duplicate.outcome).toBe("duplicate");
+      const evidence = await store.loadCsvImportCommitEvidence(proxied);
+      expect(evidence?.status).toBe("active");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("rejects revision rebinds between commands whose rows normalize identically", async () => {
+    const store = new SessionJournalStore();
+    try {
+      const rawCrlf = "execution_id,symbol,side,quantity,price,fee,currency,executed_at\r\n"
+        + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-18T14:30:00Z\r\n";
+      const commandA = prepareCsvImport({
+        rawInput: rawCrlf,
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      const commandB = prepareCsvImport({
+        rawInput: rawCrlf.replaceAll("\r\n", "\n"),
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      // Different raw bytes and revisions, identical normalized rows.
+      expect(commandB.revision).not.toBe(commandA.revision);
+      expect(commandB.preview.rows).toEqual(commandA.preview.rows);
+      expect(commandB.preview.validRows).toBe(commandA.preview.validRows);
+      expect(commandB.preview.skippedRows).toBe(commandA.preview.skippedRows);
+
+      await store.commitCsvImport(commandA);
+      const internals = store as unknown as {
+        receiptByRevision: Map<string, string>;
+      };
+      const receiptId = internals.receiptByRevision.get(commandA.revision);
+      if (receiptId === undefined) throw new Error("Expected the indexed receipt.");
+      internals.receiptByRevision.delete(commandA.revision);
+      internals.receiptByRevision.set(commandB.revision, receiptId);
+
+      // The receipt-owned binding still names command A: B gets no duplicate
+      // and no evidence even though its rows are indistinguishable.
+      await expect(store.commitCsvImport(commandB)).rejects.toThrow(
+        /receipt index is inconsistent/,
+      );
+      await expect(store.loadCsvImportCommitEvidence(commandB)).resolves.toBeNull();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("preserves receipt-owned bindings through export and restore for exact replay", async () => {
+    const source = new SessionJournalStore();
+    const restored = new SessionJournalStore();
+    try {
+      const command = prepared(IMPORT_A, "fills.csv");
+      const committed = await source.commitCsvImport(command);
+      const artifact = await source.exportUserData();
+      const payload = artifact.archive.payload.data as unknown as {
+        readonly stateVersion: number;
+        readonly csvImportBindings: readonly (readonly [
+          string,
+          { readonly revision: string | null; readonly command: unknown },
+        ])[];
+      };
+      expect(payload.stateVersion).toBe(5);
+      expect(payload.csvImportBindings).toHaveLength(1);
+      expect(payload.csvImportBindings[0]?.[1].revision).toBe(command.revision);
+      expect(payload.csvImportBindings[0]?.[1].command).not.toBeNull();
+
+      await restored.commitUserDataRestore(
+        await restored.prepareUserDataRestore(artifact.contents),
+      );
+      // Canonical key order changed nothing: evidence and duplicate replay
+      // still bind the complete command.
+      const evidence = await restored.loadCsvImportCommitEvidence(command);
+      if (evidence?.status !== "active") throw new Error("Expected active evidence.");
+      expect(evidence.receipt.id).toBe(committed.receipt.id);
+      const duplicate = await restored.commitCsvImport(command);
+      expect(duplicate).toMatchObject({
+        outcome: "duplicate",
+        receipt: { id: committed.receipt.id },
+      });
+      const after = await restored.exportUserData();
+      expect(after.archive.stateSha256).toBe(artifact.archive.stateSha256);
+    } finally {
+      await source.close();
+      await restored.close();
+    }
+  });
+
+  it("classifies the newest coherent rolled-back receipt across repeated cycles", async () => {
+    const scriptedNowMs = (values: readonly number[]): (() => number) => {
+      let index = 0;
+      return () => values[index++] ?? values.at(-1) ?? 0;
+    };
+    const variants: ReadonlyArray<readonly [
+      string,
+      () => number,
+      (firstId: string, secondId: string) => string,
+    ]> = [
+      // importedAtUs "9000" vs "11000": lexical comparison would pick the
+      // older receipt; numeric recorded time must win.
+      ["digit-crossing recorded times", scriptedNowMs([9, 9, 11, 11]), (_firstId, secondId) => secondId],
+      ["constant clock tie-break", () => 1_800_000_000_000, (firstId, secondId) => (
+        firstId > secondId ? firstId : secondId
+      )],
+    ];
+    for (const [label, nowMs, expectedReceiptId] of variants) {
+      const store = new SessionJournalStore({ nowMs });
+      try {
+        const command = prepared(IMPORT_A, "fills.csv");
+        const first = await store.commitCsvImport(command);
+        await store.rollbackImport(first.receipt.id, "First import used the wrong account");
+        const second = await store.commitCsvImport(command);
+        await store.rollbackImport(second.receipt.id, "Second import duplicated history");
+
+        const evidence = await store.loadCsvImportCommitEvidence(command);
+        if (evidence?.status !== "rolled-back") {
+          throw new Error(`Expected typed rolled-back evidence for ${label}.`);
+        }
+        // Two exact historical receipts classify deterministically: newest by
+        // rollback time, stable receipt ID on a tie.
+        expect(evidence.receipt.id, label).toBe(
+          expectedReceiptId(first.receipt.id, second.receipt.id),
+        );
+        expect(evidence.ledger.imports).toHaveLength(2);
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("rejects a receipt anchor whose timestamp is not an exact millisecond multiple", async () => {
+    const store = new SessionJournalStore();
+    try {
+      const command = prepared(IMPORT_A, "fills.csv");
+      const committed = await store.commitCsvImport(command);
+      const artifact = await store.exportUserData();
+      const payload = artifact.archive.payload.data as unknown as {
+        readonly csvImportBindings: readonly (readonly [
+          string,
+          {
+            readonly revision: string | null;
+            readonly command: unknown;
+            readonly receiptOrdinal: number | null;
+          },
+        ])[];
+      };
+      const bindingEntry = payload.csvImportBindings[0];
+      if (bindingEntry === undefined || payload.csvImportBindings.length !== 1) {
+        throw new Error("Expected one receipt binding in the anchor fixture.");
+      }
+      const binding = bindingEntry[1] as unknown as Parameters<
+        typeof sessionCsvReceiptAnchorMatches
+      >[1];
+      expect(sessionCsvReceiptAnchorMatches(committed.receipt, binding)).toBe(true);
+      // A non-aligned timestamp can never alias the same receipt ID.
+      const micros = BigInt(committed.receipt.importedAtUs);
+      expect(
+        sessionCsvReceiptAnchorMatches(
+          { ...committed.receipt, importedAtUs: String(micros + 500n) },
+          binding,
+        ),
+      ).toBe(false);
+      expect(
+        sessionCsvReceiptAnchorMatches(
+          { ...committed.receipt, importedAtUs: String(micros + 1n) },
+          binding,
+        ),
+      ).toBe(false);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("rejects a source-identity collision whose repeated rows carry different facts", async () => {
+    const store = new SessionJournalStore();
+    try {
+      const repeated = prepareCsvImport({
+        rawInput: "execution_id,symbol,side,quantity,price,fee,currency,executed_at\r\n"
+          + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-18T14:30:00Z\r\n"
+          + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-18T14:30:00Z",
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      const committed = await store.commitCsvImport(repeated);
+      expect(committed.receipt).toMatchObject({ acceptedRows: 2, executionCount: 1 });
+      const artifact = await store.exportUserData();
+      const payload = artifact.archive.payload.data as unknown as SessionJournalPayload;
+      const context = {
+        workspace: payload.workspace,
+        accounts: payload.accounts,
+        instruments: payload.instruments,
+        activeExecutions: payload.activeExecutions,
+        inactiveExecutions: payload.inactiveExecutions,
+        receiptCount: payload.receipts.length,
+      };
+      // Identical repeated rows keep their legitimate multiplicity…
+      expect(sessionCsvReceiptFactsMatch(context, committed.receipt, repeated)).toBe(true);
+      // …but one identity with two fact sets is never proof.
+      const colliding = prepareCsvImport({
+        rawInput: "execution_id,symbol,side,quantity,price,fee,currency,executed_at\r\n"
+          + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-18T14:30:00Z\r\n"
+          + "fill-1,AAPL,BTO,9,999,0,USD,2026-07-18T15:00:00Z",
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      expect(colliding.preview.status).toBe("ready");
+      expect(sessionCsvReceiptFactsMatch(context, committed.receipt, colliding)).toBe(false);
+    } finally {
+      await store.close();
     }
   });
 
@@ -521,8 +850,8 @@ describe("browser session journal ownership", () => {
         readonly playbookDefinitionHeads: readonly unknown[];
         readonly playbookDefinitionSubmissions: readonly unknown[];
       };
-      expect(artifact.archive.payload.version).toBe(4);
-      expect(payload.stateVersion).toBe(4);
+      expect(artifact.archive.payload.version).toBe(5);
+      expect(payload.stateVersion).toBe(5);
       expect(payload.playbookDefinitionIdentities).toHaveLength(2);
       expect(payload.playbookDefinitionVersions).toHaveLength(5);
       expect(payload.playbookDefinitionHeads).toHaveLength(2);

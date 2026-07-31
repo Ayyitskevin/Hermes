@@ -7,7 +7,10 @@ import {
   type JournalArchiveUnsigned,
 } from "../application/journal-archive";
 import { JournalRestoreError } from "../application/journal-store";
-import { ManualExecutionExactEvidenceUnavailableError } from "../application/journal-store";
+import {
+  CsvImportExactEvidenceUnavailableError,
+  ManualExecutionExactEvidenceUnavailableError,
+} from "../application/journal-store";
 import { prepareCsvImport } from "../application/prepare-csv-import";
 import { prepareDailyJournalEntry } from "../application/prepare-daily-journal";
 import { preparePlaybookDefinition } from "../application/prepare-playbook-definition";
@@ -37,6 +40,7 @@ import { buildSetupPerformanceReport } from "../core/setup-performance-report";
 import { buildSymbolBreakdownReport } from "../core/symbol-breakdown-report";
 import { buildTagPatternsReport } from "../core/tag-patterns-report";
 import {
+  sessionCsvReceiptFactsSha256,
   sessionJournalLedgerFromPayload,
   sessionJournalReportSha256,
   sessionJournalStateSha256,
@@ -703,7 +707,7 @@ describe("browser session user-data restore", () => {
       const prepared = await destination.prepareUserDataRestore(source.contents);
       expect(prepared.preview).toMatchObject({
         payloadKind: "browser-session-state",
-        payloadVersion: 4,
+        payloadVersion: 5,
         target: "empty",
         stateSha256: source.archive.stateSha256,
         reportSha256: source.archive.reportSha256,
@@ -766,25 +770,34 @@ describe("browser session user-data restore", () => {
     const source = await sourceArchive();
     const destination = new SessionJournalStore();
     try {
-      const payload = structuredClone(
+      const current = structuredClone(
         source.archive.payload.data,
       ) as unknown as SessionJournalPayload;
-      // Tamper an import-owned execution: manual-owned executions are now
-      // caught earlier by the exact-evidence ownership cross-check.
-      const importedIndex = payload.activeExecutions.findIndex((execution) => (
+      // Evidence-bound executions (manual cross-check, v5 CSV fact binding)
+      // are caught earlier; a legacy v4 archive carries no anchors, so its
+      // display-range validation still owns this failure mode.
+      const {
+        csvImportBindings: _csvImportBindings,
+        ...legacyBase
+      } = current;
+      const v4Payload = {
+        ...legacyBase,
+        stateVersion: 4,
+      } as unknown as SessionJournalPayload;
+      const importedIndex = v4Payload.activeExecutions.findIndex((execution) => (
         !execution.sourceIdentity.startsWith("manual:v1:")
       ));
       if (importedIndex === -1) {
         throw new Error("Expected an imported active execution in the browser restore fixture.");
       }
-      const incompatible: SessionJournalPayload = {
-        ...payload,
-        activeExecutions: payload.activeExecutions.map((execution, index) => (
+      const incompatible = {
+        ...v4Payload,
+        activeExecutions: v4Payload.activeExecutions.map((execution, index) => (
           index === importedIndex
             ? { ...execution, occurredAtUs: "9223372036854775807" }
             : execution
         )),
-      };
+      } as unknown as SessionJournalPayload;
       const ledger = sessionJournalLedgerFromPayload(incompatible);
       const archive = source.archive;
       const artifact = createJournalExportArtifact({
@@ -794,6 +807,7 @@ describe("browser session user-data restore", () => {
         source: archive.source,
         payload: {
           ...archive.payload,
+          version: 4,
           data: incompatible as unknown as JournalArchiveJson,
         },
         attachments: archive.attachments,
@@ -1222,7 +1236,7 @@ describe("browser session user-data restore", () => {
       const prepared = await destination.prepareUserDataRestore(sourceArtifact.contents);
       expect(prepared.preview).toMatchObject({
         payloadKind: "browser-session-state",
-        payloadVersion: 4,
+        payloadVersion: 5,
         target: "empty",
         stateSha256: sourceArtifact.archive.stateSha256,
         summary: { playbooks: "1" },
@@ -1435,13 +1449,14 @@ describe("browser session user-data restore", () => {
       const migratedPayload = (
         migrated.archive.payload.data
       ) as unknown as SessionJournalPayload;
-      expect(migrated.archive.payload.version).toBe(4);
-      expect(migratedPayload.stateVersion).toBe(4);
+      expect(migrated.archive.payload.version).toBe(5);
+      expect(migratedPayload.stateVersion).toBe(5);
       expect(migratedPayload.manualSubmissions.length).toBeGreaterThan(0);
       expect(migratedPayload.manualSubmissions.every(([, submission]) => (
         submission.revision === null && submission.command === null
       ))).toBe(true);
       expect(migratedPayload.rollbackReasons).toEqual([]);
+      expect(migratedPayload.csvImportBindings).toEqual([]);
       expect(migratedPayload.playbookDefinitionIdentities).toEqual([]);
       expect(migratedPayload.playbookDefinitionVersions).toEqual([]);
       expect(migratedPayload.playbookDefinitionHeads).toEqual([]);
@@ -1505,7 +1520,11 @@ describe("browser session user-data restore", () => {
       ) {
         throw new Error("Expected rolled-back and active receipts plus a manual submission.");
       }
-      const { rollbackReasons: _rollbackReasons, ...legacyBase } = current;
+      const {
+        rollbackReasons: _rollbackReasons,
+        csvImportBindings: _csvImportBindings,
+        ...legacyBase
+      } = current;
       const v3Payload: SessionJournalPayloadV3 = {
         ...legacyBase,
         stateVersion: 3,
@@ -1552,6 +1571,8 @@ describe("browser session user-data restore", () => {
       await expect(destination.commitManualExecution(
         manual("a", "AAPL", "92233720368547758.07"),
       )).rejects.toBeInstanceOf(ManualExecutionExactEvidenceUnavailableError);
+      await expect(destination.commitCsvImport(imported()))
+        .rejects.toBeInstanceOf(CsvImportExactEvidenceUnavailableError);
       expect(await destination.loadUnacknowledgedManualExecutions()).toEqual([
         expect.objectContaining({ symbol: "AAPL", side: "BUY" }),
       ]);
@@ -1560,13 +1581,23 @@ describe("browser session user-data restore", () => {
       const migratedPayload = (
         migrated.archive.payload.data
       ) as unknown as SessionJournalPayload;
-      expect(migrated.archive.payload.version).toBe(4);
-      expect(migratedPayload.stateVersion).toBe(4);
+      expect(migrated.archive.payload.version).toBe(5);
+      expect(migratedPayload.stateVersion).toBe(5);
       expect(migratedPayload.manualSubmissions.length).toBeGreaterThan(0);
       expect(migratedPayload.manualSubmissions.every(([, submission]) => (
         submission.revision === null && submission.command === null
       ))).toBe(true);
       expect(migratedPayload.rollbackReasons).toEqual([[rolledBackReceipt.id, null]]);
+      expect(migratedPayload.csvImportBindings).toEqual(
+        [...current.receipts]
+          .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+          .map((receipt) => [receipt.id, {
+            revision: null,
+            command: null,
+            receiptOrdinal: null,
+            receiptFactsSha256: null,
+          }]),
+      );
       expect(migrated.archive.reportSha256).toBe(v3Artifact.archive.reportSha256);
       expect(migrated.archive.summary).toEqual(v3Summary);
 
@@ -1959,6 +1990,613 @@ describe("browser session user-data restore", () => {
       expect((await destination.load()).workspace).toBeNull();
     } finally {
       await source.store.close();
+      await destination.close();
+    }
+  });
+
+  it("cannot rebind the revision index to another receipt through a restored payload", async () => {
+    let nowMs = 10_000;
+    const store = new SessionJournalStore({ nowMs: () => nowMs++ });
+    const coherentDestination = new SessionJournalStore();
+    const reboundDestination = new SessionJournalStore();
+    try {
+      const commandA = imported("MSFT");
+      const commandB = prepareCsvImport({
+        rawInput: "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+          + "csv-restore-b,AAPL,BUY,1,300,0,USD,2026-07-02T14:30:00Z",
+        sourceName: "other.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      const firstA = await store.commitCsvImport(commandA);
+      await store.rollbackImport(firstA.receipt.id, "Retain inactive restore history");
+      const secondA = await store.commitCsvImport(commandA);
+      const activeB = await store.commitCsvImport(commandB);
+      const artifact = await store.exportUserData();
+      const payload = structuredClone(
+        artifact.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+
+      // Coherent control: the untampered payload proves A's active receipt.
+      await coherentDestination.commitUserDataRestore(
+        await coherentDestination.prepareUserDataRestore(artifact.contents),
+      );
+      const coherent = await coherentDestination.loadCsvImportCommitEvidence(commandA);
+      if (coherent?.status !== "active") throw new Error("Expected active control evidence.");
+      expect(coherent.receipt.id).toBe(secondA.receipt.id);
+
+      // Self-consistent rebind: revision A now points at the active receipt of
+      // the DIFFERENT command B; junk keys keep every active receipt indexed.
+      const tampered: SessionJournalPayload = {
+        ...payload,
+        receiptByRevision: [
+          [commandA.revision, activeB.receipt.id] as const,
+          ["e".repeat(64), secondA.receipt.id] as const,
+        ].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+      };
+      const tamperedLedger = sessionJournalLedgerFromPayload(tampered);
+      const tamperedContents = rebuild(artifact.archive, {
+        payload: {
+          ...artifact.archive.payload,
+          data: tampered as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(tampered, tamperedLedger),
+        stateSha256: sessionJournalStateSha256(tampered),
+        reportSha256: sessionJournalReportSha256(tamperedLedger),
+      });
+      // Restore validation itself rejects the rebound index against the
+      // receipt-owned exact identity bindings: the attack never becomes state.
+      await expect(reboundDestination.prepareUserDataRestore(tamperedContents))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/receipt index conflicts/i),
+          },
+        });
+      expect((await reboundDestination.load()).workspace).toBeNull();
+    } finally {
+      await store.close();
+      await coherentDestination.close();
+      await reboundDestination.close();
+    }
+  });
+
+  it("rejects restored rebinds between commands whose rows normalize identically", async () => {
+    let nowMs = 40_000;
+    const store = new SessionJournalStore({ nowMs: () => nowMs++ });
+    const destination = new SessionJournalStore();
+    try {
+      const rawCrlf = "execution_id,symbol,side,quantity,price,fee,currency,executed_at\r\n"
+        + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-18T14:30:00Z\r\n";
+      const commandA = prepareCsvImport({
+        rawInput: rawCrlf,
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      const commandB = prepareCsvImport({
+        rawInput: rawCrlf.replaceAll("\r\n", "\n"),
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      // Different raw bytes and revisions; identical normalized rows.
+      expect(commandB.revision).not.toBe(commandA.revision);
+      expect(commandB.preview.rows).toEqual(commandA.preview.rows);
+      const committed = await store.commitCsvImport(commandA);
+      const artifact = await store.exportUserData();
+      const payload = structuredClone(
+        artifact.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+
+      // Rebind B's revision to A's receipt. Row content cannot distinguish
+      // the commands; only the receipt-owned binding can.
+      const tampered: SessionJournalPayload = {
+        ...payload,
+        receiptByRevision: [[commandB.revision, committed.receipt.id]],
+      };
+      const tamperedLedger = sessionJournalLedgerFromPayload(tampered);
+      const tamperedContents = rebuild(artifact.archive, {
+        payload: {
+          ...artifact.archive.payload,
+          data: tampered as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(tampered, tamperedLedger),
+        stateSha256: sessionJournalStateSha256(tampered),
+        reportSha256: sessionJournalReportSha256(tamperedLedger),
+      });
+      await expect(destination.prepareUserDataRestore(tamperedContents))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/receipt index conflicts/i),
+          },
+        });
+      expect((await destination.load()).workspace).toBeNull();
+    } finally {
+      await store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects a coordinated rebind of both index and binding to a row-identical command", async () => {
+    let nowMs = 50_000;
+    const store = new SessionJournalStore({ nowMs: () => nowMs++ });
+    const destination = new SessionJournalStore();
+    try {
+      const rawCrlf = "execution_id,symbol,side,quantity,price,fee,currency,executed_at\r\n"
+        + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-18T14:30:00Z\r\n";
+      const commandA = prepareCsvImport({
+        rawInput: rawCrlf,
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      const commandB = prepareCsvImport({
+        rawInput: rawCrlf.replaceAll("\r\n", "\n"),
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      expect(commandB.revision).not.toBe(commandA.revision);
+      expect(commandB.preview.rows).toEqual(commandA.preview.rows);
+      const committed = await store.commitCsvImport(commandA);
+      const artifact = await store.exportUserData();
+      const payload = structuredClone(
+        artifact.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const bindingEntry = payload.csvImportBindings[0];
+      if (bindingEntry === undefined || payload.csvImportBindings.length !== 1) {
+        throw new Error("Expected one receipt binding in the fixture.");
+      }
+
+      // The coordinated attack: index AND binding both replaced with B. The
+      // durable commit anchor recomputes a different receipt ID for B's
+      // revision, so the payload is rejected before any state is installed.
+      const tampered: SessionJournalPayload = {
+        ...payload,
+        receiptByRevision: [[commandB.revision, committed.receipt.id]],
+        csvImportBindings: [[bindingEntry[0], {
+          revision: commandB.revision,
+          command: commandB,
+          receiptOrdinal: bindingEntry[1].receiptOrdinal,
+          receiptFactsSha256: sessionCsvReceiptFactsSha256(committed.receipt),
+        }]],
+      };
+      const tamperedLedger = sessionJournalLedgerFromPayload(tampered);
+      const tamperedContents = rebuild(artifact.archive, {
+        payload: {
+          ...artifact.archive.payload,
+          data: tampered as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(tampered, tamperedLedger),
+        stateSha256: sessionJournalStateSha256(tampered),
+        reportSha256: sessionJournalReportSha256(tamperedLedger),
+      });
+      await expect(destination.prepareUserDataRestore(tamperedContents))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/commit anchor/i),
+          },
+        });
+
+      const wrongOrdinal: SessionJournalPayload = {
+        ...tampered,
+        csvImportBindings: [[bindingEntry[0], {
+          revision: commandB.revision,
+          command: commandB,
+          receiptOrdinal: (bindingEntry[1].receiptOrdinal ?? 0) + 1,
+          receiptFactsSha256: sessionCsvReceiptFactsSha256(committed.receipt),
+        }]],
+      };
+      const wrongOrdinalLedger = sessionJournalLedgerFromPayload(wrongOrdinal);
+      await expect(destination.prepareUserDataRestore(rebuild(artifact.archive, {
+        payload: {
+          ...artifact.archive.payload,
+          data: wrongOrdinal as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(wrongOrdinal, wrongOrdinalLedger),
+        stateSha256: sessionJournalStateSha256(wrongOrdinal),
+        reportSha256: sessionJournalReportSha256(wrongOrdinalLedger),
+      }))).rejects.toMatchObject({ conflict: { code: "invalid_payload" } });
+      expect((await destination.load()).workspace).toBeNull();
+    } finally {
+      await store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects receipt times that are not exact millisecond recordings", async () => {
+    const source = await sourceArchive();
+    const destination = new SessionJournalStore();
+    try {
+      const payload = structuredClone(
+        source.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const rolledBackReceipt = payload.receipts.find((receipt) => (
+        receipt.rolledBackAtUs !== null
+      ));
+      if (rolledBackReceipt === undefined || rolledBackReceipt.rolledBackAtUs === null) {
+        throw new Error("Expected a rolled-back receipt in the fixture.");
+      }
+      const tampered: SessionJournalPayload = {
+        ...payload,
+        receipts: payload.receipts.map((receipt) => (
+          receipt.id === rolledBackReceipt.id
+            ? { ...receipt, rolledBackAtUs: String(BigInt(receipt.rolledBackAtUs ?? "0") + 1n) }
+            : receipt
+        )),
+      };
+      const tamperedLedger = sessionJournalLedgerFromPayload(tampered);
+      const contents = rebuild(source.archive, {
+        payload: {
+          ...source.archive.payload,
+          data: tampered as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(tampered, tamperedLedger),
+        stateSha256: sessionJournalStateSha256(tampered),
+        reportSha256: sessionJournalReportSha256(tamperedLedger),
+      });
+      await expect(destination.prepareUserDataRestore(contents))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/millisecond recording/i),
+          },
+        });
+      expect((await destination.load()).workspace).toBeNull();
+    } finally {
+      await source.store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects duplicate or out-of-range nonlegacy anchor ordinals", async () => {
+    const source = await sourceArchive();
+    const destination = new SessionJournalStore();
+    try {
+      const payload = structuredClone(
+        source.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      if (payload.csvImportBindings.length !== 2) {
+        throw new Error("Expected two receipt bindings in the fixture.");
+      }
+      const reseal = (tampered: SessionJournalPayload): string => {
+        const ledger = sessionJournalLedgerFromPayload(tampered);
+        return rebuild(source.archive, {
+          payload: {
+            ...source.archive.payload,
+            data: tampered as unknown as JournalArchiveJson,
+          },
+          summary: sessionJournalSummary(tampered, ledger),
+          stateSha256: sessionJournalStateSha256(tampered),
+          reportSha256: sessionJournalReportSha256(ledger),
+        });
+      };
+      const withOrdinals = (
+        ordinals: readonly (number | null)[],
+      ): SessionJournalPayload => ({
+        ...payload,
+        csvImportBindings: payload.csvImportBindings.map(([receiptId, binding], index) => (
+          [receiptId, { ...binding, receiptOrdinal: ordinals[index] ?? null }] as const
+        )),
+      });
+      // Duplicate anchor ordinals across two nonlegacy bindings.
+      await expect(destination.prepareUserDataRestore(reseal(withOrdinals([0, 0]))))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/unique and bounded/i),
+          },
+        });
+      // An anchor at or beyond the durable next receipt ordinal.
+      const nextOrdinal = Number(payload.counters.nextReceiptOrdinal);
+      await expect(destination.prepareUserDataRestore(reseal(withOrdinals([nextOrdinal, 1]))))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/unique and bounded/i),
+          },
+        });
+      expect((await destination.load()).workspace).toBeNull();
+    } finally {
+      await source.store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects a forged execution count on a no-prior-receipt archive", async () => {
+    let nowMs = 70_000;
+    const store = new SessionJournalStore({ nowMs: () => nowMs++ });
+    const destination = new SessionJournalStore();
+    try {
+      const command = prepareCsvImport({
+        rawInput: "execution_id,symbol,side,quantity,price,fee,currency,executed_at\r\n"
+          + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-18T14:30:00Z\r\n"
+          + "fill-2,AAPL,STC,1,105,0,USD,2026-07-18T15:00:00Z",
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      const committed = await store.commitCsvImport(command);
+      expect(committed.receipt).toMatchObject({ acceptedRows: 2, executionCount: 2 });
+      const artifact = await store.exportUserData();
+      const payload = structuredClone(
+        artifact.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      if (payload.receipts.length !== 1) {
+        throw new Error("Expected exactly one receipt in the fixture.");
+      }
+      // With no prior receipts, two distinct executions can never be written
+      // by one import whose execution count is one.
+      const tampered: SessionJournalPayload = {
+        ...payload,
+        receipts: payload.receipts.map((receipt) => ({
+          ...receipt,
+          executionCount: 1,
+          warningCount: 1,
+        })),
+      };
+      const tamperedLedger = sessionJournalLedgerFromPayload(tampered);
+      const contents = rebuild(artifact.archive, {
+        payload: {
+          ...artifact.archive.payload,
+          data: tampered as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(tampered, tamperedLedger),
+        stateSha256: sessionJournalStateSha256(tampered),
+        reportSha256: sessionJournalReportSha256(tamperedLedger),
+      });
+      await expect(destination.prepareUserDataRestore(contents))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/commit anchor/i),
+          },
+        });
+      expect((await destination.load()).workspace).toBeNull();
+    } finally {
+      await store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects a forged execution count on a rolled-back sole-receipt archive", async () => {
+    let nowMs = 80_000;
+    const store = new SessionJournalStore({ nowMs: () => nowMs++ });
+    const destination = new SessionJournalStore();
+    try {
+      const command = prepareCsvImport({
+        rawInput: "execution_id,symbol,side,quantity,price,fee,currency,executed_at\r\n"
+          + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-18T14:30:00Z\r\n"
+          + "fill-2,AAPL,STC,1,105,0,USD,2026-07-18T15:00:00Z",
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      const committed = await store.commitCsvImport(command);
+      await store.rollbackImport(committed.receipt.id, "Import used the wrong account");
+      const artifact = await store.exportUserData();
+      const payload = structuredClone(
+        artifact.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      if (payload.receipts.length !== 1 || payload.receipts[0]?.rolledBackAtUs === null) {
+        throw new Error("Expected one rolled-back receipt in the fixture.");
+      }
+      const tampered: SessionJournalPayload = {
+        ...payload,
+        receipts: payload.receipts.map((receipt) => ({
+          ...receipt,
+          executionCount: 1,
+          warningCount: 1,
+        })),
+      };
+      const tamperedLedger = sessionJournalLedgerFromPayload(tampered);
+      const tamperedContents = rebuild(artifact.archive, {
+        payload: {
+          ...artifact.archive.payload,
+          data: tampered as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(tampered, tamperedLedger),
+        stateSha256: sessionJournalStateSha256(tampered),
+        reportSha256: sessionJournalReportSha256(tamperedLedger),
+      });
+      await expect(destination.prepareUserDataRestore(tamperedContents))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/commit anchor/i),
+          },
+        });
+
+      // The healthy rolled-back archive restores and classifies correctly,
+      // while a forged count fails in-store evidence and never earns replay.
+      await destination.commitUserDataRestore(
+        await destination.prepareUserDataRestore(artifact.contents),
+      );
+      const healthy = await destination.loadCsvImportCommitEvidence(command);
+      if (healthy?.status !== "rolled-back") {
+        throw new Error("Expected healthy rolled-back classification.");
+      }
+      const internals = destination as unknown as {
+        receipts: import("../application/journal-store").JournalImportReceipt[];
+      };
+      internals.receipts = internals.receipts.map((receipt) => ({
+        ...receipt,
+        executionCount: 1,
+        warningCount: 1,
+      }));
+      await expect(destination.loadCsvImportCommitEvidence(command)).resolves.toBeNull();
+      // Replay never claims the forged receipt; explicit re-import after
+      // rollback remains the only legitimate path and writes a new receipt.
+      const replay = await destination.commitCsvImport(command);
+      expect(replay.outcome).toBe("committed");
+      expect(replay.receipt.id).not.toBe(committed.receipt.id);
+    } finally {
+      await store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects count drift on the first of two unrelated active receipts", async () => {
+    let nowMs = 90_000;
+    const store = new SessionJournalStore({ nowMs: () => nowMs++ });
+    const destination = new SessionJournalStore();
+    try {
+      const commandA = prepareCsvImport({
+        rawInput: "execution_id,symbol,side,quantity,price,fee,currency,executed_at\r\n"
+          + "fill-1,AAPL,BTO,1,100,0,USD,2026-07-18T14:30:00Z\r\n"
+          + "fill-2,AAPL,STC,1,105,0,USD,2026-07-18T15:00:00Z",
+        sourceName: "first.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      const commandB = prepareCsvImport({
+        rawInput: "execution_id,symbol,side,quantity,price,fee,currency,executed_at\r\n"
+          + "fill-9,MSFT,BTO,1,50,0,USD,2026-07-19T14:30:00Z",
+        sourceName: "second.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      const committedA = await store.commitCsvImport(commandA);
+      await store.commitCsvImport(commandB);
+      const artifact = await store.exportUserData();
+      const payload = structuredClone(
+        artifact.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      if (payload.receipts.length !== 2) {
+        throw new Error("Expected two unrelated receipts in the fixture.");
+      }
+
+      // Healthy control first: both receipts classify actively.
+      await destination.commitUserDataRestore(
+        await destination.prepareUserDataRestore(artifact.contents),
+      );
+      const healthyA = await destination.loadCsvImportCommitEvidence(commandA);
+      if (healthyA?.status !== "active") throw new Error("Expected healthy control.");
+      expect(healthyA.receipt.id).toBe(committedA.receipt.id);
+
+      // The forged envelope keeps the binding digest but drifts the receipt's
+      // counts: the anchor no longer validates, with any history present.
+      const drifted: SessionJournalPayload = {
+        ...payload,
+        receipts: payload.receipts.map((receipt) => (
+          receipt.id === committedA.receipt.id
+            ? { ...receipt, executionCount: 1, warningCount: 1 }
+            : receipt
+        )),
+      };
+      const driftedLedger = sessionJournalLedgerFromPayload(drifted);
+      const driftedContents = rebuild(artifact.archive, {
+        payload: {
+          ...artifact.archive.payload,
+          data: drifted as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(drifted, driftedLedger),
+        stateSha256: sessionJournalStateSha256(drifted),
+        reportSha256: sessionJournalReportSha256(driftedLedger),
+      });
+      const driftDestination = new SessionJournalStore();
+      try {
+        await expect(driftDestination.prepareUserDataRestore(driftedContents))
+          .rejects.toMatchObject({
+            conflict: {
+              code: "invalid_payload",
+              message: expect.stringMatching(/commit anchor/i),
+            },
+          });
+        expect((await driftDestination.load()).workspace).toBeNull();
+      } finally {
+        await driftDestination.close();
+      }
+
+      // The same drift fails in-store evidence and never earns replay.
+      const internals = destination as unknown as {
+        receipts: import("../application/journal-store").JournalImportReceipt[];
+      };
+      internals.receipts = internals.receipts.map((receipt) => (
+        receipt.id === committedA.receipt.id
+          ? { ...receipt, executionCount: 1, warningCount: 1 }
+          : receipt
+      ));
+      await expect(destination.loadCsvImportCommitEvidence(commandA)).resolves.toBeNull();
+      await expect(destination.commitCsvImport(commandA)).rejects.toThrow();
+      const healthyB = await destination.loadCsvImportCommitEvidence(commandB);
+      expect(healthyB?.status).toBe("active");
+    } finally {
+      await store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects a restored archive whose CSV execution facts changed behind stored hashes", async () => {
+    let nowMs = 60_000;
+    const store = new SessionJournalStore({ nowMs: () => nowMs++ });
+    const destination = new SessionJournalStore();
+    try {
+      const command = prepareCsvImport({
+        rawInput: "execution_id,symbol,side,quantity,price,fee,currency,executed_at\r\n"
+          + "fill-1,AAPL,BTO,1,100,0.10,USD,2026-07-18T14:30:00Z\r\n"
+          + "fill-2,AAPL,STC,1,105,0.05,USD,2026-07-18T15:00:00Z",
+        sourceName: "fills.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      await store.commitCsvImport(command);
+      const artifact = await store.exportUserData();
+      const payload = structuredClone(
+        artifact.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const execution = payload.activeExecutions[0];
+      if (execution === undefined || execution.fees.length !== 1) {
+        throw new Error("Expected one CSV execution with one fee component.");
+      }
+      // The adversary scales facts while keeping sourceIdentity, payloadHash,
+      // receipt binding, and every recomputed archive hash self-consistent.
+      const tampered: SessionJournalPayload = {
+        ...payload,
+        activeExecutions: payload.activeExecutions.map((candidate, index) => (
+          index === 0
+            ? {
+                ...candidate,
+                quantity: "2",
+                price: "999",
+                fees: [{ ...candidate.fees[0]!, costMinor: "999" }],
+              }
+            : candidate
+        )),
+      };
+      const tamperedLedger = sessionJournalLedgerFromPayload(tampered);
+      const tamperedContents = rebuild(artifact.archive, {
+        payload: {
+          ...artifact.archive.payload,
+          data: tampered as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(tampered, tamperedLedger),
+        stateSha256: sessionJournalStateSha256(tampered),
+        reportSha256: sessionJournalReportSha256(tamperedLedger),
+      });
+      await expect(destination.prepareUserDataRestore(tamperedContents))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/execution facts/i),
+          },
+        });
+      expect((await destination.load()).workspace).toBeNull();
+    } finally {
+      await store.close();
       await destination.close();
     }
   });

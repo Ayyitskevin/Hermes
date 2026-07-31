@@ -98,4 +98,25 @@ describe("Dashboard import continuation", () => {
       origin: "confirmed-post-commit",
     })).toThrow(/stable receipt identity/i);
   });
+
+  it("renders a fail-closed commit-recovery route while import status is unknown", () => {
+    expect(buildDashboardImportContinuation(DEMO_WORKSPACE, null, true)).toEqual({
+      kind: "commit-recovery",
+    });
+    const continuation = buildDashboardImportContinuation(LOCAL_WORKSPACE, null, true);
+    expect(continuation).toEqual({ kind: "commit-recovery" });
+    if (continuation === null) throw new Error("Expected a commit-recovery continuation.");
+    const html = dashboardImportContinuationCard(continuation);
+
+    expect(html).toContain('data-dashboard-import-continuation="commit-recovery"');
+    expect(html).toContain('data-dashboard-import-action="commit-recovery"');
+    expect(html).toContain("STATUS UNCONFIRMED");
+    expect(html).toContain("Confirm import status");
+    expect(html).toContain(">Check import status</button>");
+    expect(html).toContain("could not confirm whether this exact CSV import committed");
+    expect(html).toContain("Do not choose or import the file again");
+    expect(html).toContain("data-dashboard-import-continuation-error");
+    expect(html).not.toContain("Import latest session");
+    expect(html).not.toContain('type="file"');
+  });
 });

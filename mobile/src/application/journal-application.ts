@@ -2,6 +2,7 @@ import type { CsvHeaderMapping } from "../core/csv";
 import type { JournalWorkspaceSnapshot } from "../core/types";
 import { DEMO_WORKSPACE } from "../data/demo";
 import type {
+  CsvImportCommitEvidence,
   CsvImportCommitResult,
   DailyJournalCommitResult,
   JournalImportReceipt,
@@ -19,10 +20,12 @@ import type {
 } from "./journal-store";
 import {
   JournalDailyEntryError,
+  JournalImportError,
   JournalManualExecutionError,
   JournalPlaybookDefinitionError,
   JournalRestoreError,
   JournalTradeReviewError,
+  CsvImportExactEvidenceUnavailableError,
   ManualExecutionExactEvidenceUnavailableError,
 } from "./journal-store";
 import type { JournalExportArtifact } from "./journal-archive";
@@ -83,6 +86,29 @@ export class ManualExecutionCommitStatusUncertainError extends Error {
       { cause },
     );
     this.name = "ManualExecutionCommitStatusUncertainError";
+  }
+}
+
+export class CsvImportCommitStatusUncertainError extends Error {
+  constructor(cause: unknown) {
+    super(
+      "Hermes could not confirm whether this exact CSV import committed. Do not choose or prepare the file again; check the status of this exact prepared import.",
+      { cause },
+    );
+    this.name = "CsvImportCommitStatusUncertainError";
+  }
+}
+
+/**
+ * The exact prepared import already committed and was then rolled back. Its
+ * receipt is historical, never an active duplicate continuation.
+ */
+export class CsvImportRolledBackError extends Error {
+  constructor(readonly receipt: JournalImportReceipt) {
+    super(
+      "This exact CSV import was already rolled back, so its receipt is not active. Start a fresh import only if you want a new receipt.",
+    );
+    this.name = "CsvImportRolledBackError";
   }
 }
 
@@ -212,6 +238,50 @@ export class JournalApplication {
     const result = await this.store.commitCsvImport(prepared);
     this.viewMode = "local";
     return result;
+  }
+
+  async commitCsvSafely(prepared: PreparedCsvImport): Promise<CsvImportCommitResult> {
+    let lastError: unknown;
+    let hadUnknownCommitError = false;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await this.commitCsv(prepared);
+      } catch (error) {
+        if (error instanceof JournalImportError) {
+          if (!hadUnknownCommitError) throw error;
+          // After an earlier unknown outcome, a domain error cannot prove the
+          // first attempt did not commit. Fall through to exact evidence.
+        } else if (error instanceof CsvImportExactEvidenceUnavailableError) {
+          // A legacy receipt without a receipt-owned binding is a known
+          // condition: typed uncertainty at once, without another attempt.
+          throw new CsvImportCommitStatusUncertainError(error);
+        } else {
+          hadUnknownCommitError = true;
+        }
+        lastError = error;
+      }
+    }
+    let evidence: CsvImportCommitEvidence | null;
+    try {
+      evidence = await this.store.loadCsvImportCommitEvidence(prepared);
+    } catch (error) {
+      // Evidence is only reachable after an unknown commit outcome, so every
+      // evidence failure — including a domain error — is typed uncertainty,
+      // never false deterministic non-commit. The cause stays private.
+      throw new CsvImportCommitStatusUncertainError(error);
+    }
+    if (evidence === null) {
+      throw new CsvImportCommitStatusUncertainError(lastError);
+    }
+    if (evidence.status === "rolled-back") {
+      throw new CsvImportRolledBackError(evidence.receipt);
+    }
+    this.viewMode = "local";
+    return {
+      outcome: "duplicate",
+      receipt: evidence.receipt,
+      ledger: evidence.ledger,
+    };
   }
 
   createManualSubmissionId(): string {

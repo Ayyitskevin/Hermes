@@ -14,6 +14,7 @@ import type {
   JournalTradeSubjectRecord,
   JournalTradeReviewRecord,
   JournalWorkspaceRecord,
+  CsvImportCommitEvidence,
   ManualExecutionCommitEvidence,
   ManualExecutionCommitResult,
   DailyJournalCommitResult,
@@ -994,7 +995,7 @@ export class SqliteJournalStore implements JournalStore {
       });
     }
 
-    const currency = command.defaultCurrency;
+    const currency = verified.defaultCurrency;
     const minorUnit = currencyMinorUnit(currency);
     if (minorUnit === null) {
       throw new JournalImportError({
@@ -1005,13 +1006,13 @@ export class SqliteJournalStore implements JournalStore {
 
     const transactionResult = await this.database.transaction(async () => {
       const nowMs = this.runtime.nowMs();
-      await this.ensureWorkspace(command, currency, minorUnit, nowMs);
-      const accountId = await this.ensureAccount(command.accountName, currency, nowMs);
-      const inputHash = sha256Hex(command.rawInput);
+      await this.ensureWorkspace(verified, currency, minorUnit, nowMs);
+      const accountId = await this.ensureAccount(verified.accountName, currency, nowMs);
+      const inputHash = sha256Hex(verified.rawInput);
       const mappingJson = canonicalJson({
-        columns: command.mapping ?? {},
-        timeZone: command.timeZone,
-        defaultCurrency: command.defaultCurrency,
+        columns: verified.mapping ?? {},
+        timeZone: verified.timeZone,
+        defaultCurrency: currency,
       });
       const mappingHash = sha256Hex(mappingJson);
       const duplicate = await this.database.query<SqlRow>(
@@ -1021,22 +1022,25 @@ export class SqliteJournalStore implements JournalStore {
            LEFT JOIN import_rollbacks AS rollback ON rollback.import_receipt_id = receipt.id
           WHERE batch.workspace_id = ?
             AND batch.account_id = ?
+            AND batch.source_kind = 'generic_csv'
             AND batch.source_name = ?
             AND batch.input_sha256 = ?
             AND batch.parser_id = ?
             AND batch.parser_version = ?
             AND batch.mapping_sha256 = ?
+            AND batch.mapping_json = ?
             AND receipt.outcome = 'committed'
             AND rollback.id IS NULL
           ORDER BY receipt.recorded_at_ms DESC, receipt.id DESC`,
         [
           WORKSPACE_ID,
           accountId,
-          command.sourceName,
+          verified.sourceName,
           inputHash,
           PARSER_ID,
           PARSER_VERSION,
           mappingHash,
+          mappingJson,
         ],
       );
       if (duplicate.length > 1) {
@@ -1046,7 +1050,26 @@ export class SqliteJournalStore implements JournalStore {
         ? null
         : requireText(duplicate[0], "receipt_id");
       if (duplicateReceiptId !== null) {
-        return { outcome: "duplicate" as const, receiptId: duplicateReceiptId };
+        // The identity query only nominates: duplicate replay must pass the
+        // same exact coherent proof as read-only evidence, in this snapshot.
+        const provenReceipt = await this.proveCsvReceiptFacts(
+          verified,
+          duplicateReceiptId,
+          false,
+          accountId,
+        );
+        if (provenReceipt === null) {
+          throw new Error("The exact active CSV receipt failed coherent duplicate proof.");
+        }
+        const provenLedger = await this.loadCsvCoherentLedger(provenReceipt);
+        if (provenLedger === null) {
+          throw new Error("The exact active CSV receipt failed coherent duplicate proof.");
+        }
+        return {
+          outcome: "duplicate" as const,
+          receipt: provenReceipt,
+          ledger: provenLedger,
+        };
       }
 
       const batchId = this.runtime.newId("import-batch");
@@ -1059,7 +1082,7 @@ export class SqliteJournalStore implements JournalStore {
           batchId,
           WORKSPACE_ID,
           accountId,
-          command.sourceName,
+          verified.sourceName,
           PARSER_ID,
           PARSER_VERSION,
           inputHash,
@@ -1354,11 +1377,551 @@ export class SqliteJournalStore implements JournalStore {
       return { outcome: "committed" as const, receiptId };
     });
 
+    if (transactionResult.outcome === "duplicate") return transactionResult;
     const ledger = await this.loadWithinConnection();
     const receipt = ledger.imports.find((item) => item.id === transactionResult.receiptId);
     if (receipt === undefined) throw new Error("The committed import receipt could not be reloaded.");
     return { outcome: transactionResult.outcome, receipt, ledger };
   }
+
+  async loadCsvImportCommitEvidence(
+    command: PreparedCsvImport,
+  ): Promise<CsvImportCommitEvidence | null> {
+    return this.withRegularStoreOperation(
+      () => this.loadCsvImportCommitEvidenceWithinStoreOperation(command),
+    );
+  }
+
+  private async loadCsvImportCommitEvidenceWithinStoreOperation(
+    command: PreparedCsvImport,
+  ): Promise<CsvImportCommitEvidence | null> {
+    this.assertOpen();
+    await this.verifySchema();
+    const verified = verifyPreparedCsvImport(command);
+    const preview = verified.preview;
+    if (preview.rows.length === 0) {
+      throw new JournalImportError({
+        code: "preview_changed",
+        message: "The CSV has no valid execution rows to import.",
+        issues: preview.issues,
+      });
+    }
+    const currency = verified.defaultCurrency;
+    if (currencyMinorUnit(currency) === null) {
+      throw new JournalImportError({
+        code: "preview_changed",
+        message: `${currency} is not yet supported by the execution ledger.`,
+      });
+    }
+    // Read-only: one snapshot covers identity, receipt coherence, and ledger.
+    return this.database.transaction(async () => {
+      const workspaceRows = await this.database.query<SqlRow>(
+        "SELECT default_currency_code, time_zone_id, archived_at_ms FROM workspaces WHERE id = ?",
+        [WORKSPACE_ID],
+      );
+      const workspace = workspaceRows[0];
+      if (
+        workspaceRows.length !== 1
+        || workspace === undefined
+        || requireText(workspace, "default_currency_code") !== currency
+        || requireText(workspace, "time_zone_id") !== verified.timeZone
+        || !isNullableIntegerNull(workspace, "archived_at_ms")
+      ) {
+        return null;
+      }
+      const accountRows = await this.database.query<SqlRow>(
+        "SELECT id, base_currency_code, archived_at_ms FROM accounts WHERE workspace_id = ? AND name = ?",
+        [WORKSPACE_ID, verified.accountName],
+      );
+      const account = accountRows[0];
+      if (
+        accountRows.length !== 1
+        || account === undefined
+        || requireText(account, "base_currency_code") !== currency
+        || !isNullableIntegerNull(account, "archived_at_ms")
+      ) {
+        return null;
+      }
+      const accountId = requireText(account, "id");
+      const inputHash = sha256Hex(verified.rawInput);
+      const mappingJson = canonicalJson({
+        columns: verified.mapping ?? {},
+        timeZone: verified.timeZone,
+        defaultCurrency: currency,
+      });
+      const mappingHash = sha256Hex(mappingJson);
+      const matchRows = await this.database.query<SqlRow>(
+        `SELECT receipt.id AS receipt_id, receipt.batch_id AS batch_id,
+                receipt.recorded_at_ms AS receipt_recorded_at_ms,
+                CASE WHEN rollback.id IS NULL THEN 1 ELSE 0 END AS is_active
+           FROM import_batches AS batch
+           JOIN import_receipts AS receipt ON receipt.batch_id = batch.id
+           LEFT JOIN import_rollbacks AS rollback ON rollback.import_receipt_id = receipt.id
+          WHERE batch.workspace_id = ?
+            AND batch.account_id = ?
+            AND batch.source_kind = 'generic_csv'
+            AND batch.source_name = ?
+            AND batch.input_sha256 = ?
+            AND batch.parser_id = ?
+            AND batch.parser_version = ?
+            AND batch.mapping_sha256 = ?
+            AND batch.mapping_json = ?
+            AND receipt.outcome = 'committed'
+          ORDER BY receipt.recorded_at_ms DESC, receipt.id DESC`,
+        [
+          WORKSPACE_ID,
+          accountId,
+          verified.sourceName,
+          inputHash,
+          PARSER_ID,
+          PARSER_VERSION,
+          mappingHash,
+          mappingJson,
+        ],
+      );
+      const activeIds = matchRows
+        .filter((row) => requireSafeInteger(row, "is_active") === 1)
+        .map((row) => requireText(row, "receipt_id"));
+      // Several exact historical receipts are legitimate after rollback and
+      // reimport cycles: classify the newest coherent one by numeric receipt
+      // recorded time — never rollback time, never lexical comparison — then
+      // by stable receipt ID. STRICT-table integers keep this numeric.
+      const rolledBackCandidates = matchRows
+        .filter((row) => requireSafeInteger(row, "is_active") === 0)
+        .sort((left, right) => {
+          const recordedDelta = requireSafeInteger(right, "receipt_recorded_at_ms")
+            - requireSafeInteger(left, "receipt_recorded_at_ms");
+          if (recordedDelta !== 0) return recordedDelta;
+          return stableCompare(requireText(right, "receipt_id"), requireText(left, "receipt_id"));
+        })
+        .map((row) => requireText(row, "receipt_id"));
+
+      if (activeIds.length > 1) return null;
+      if (activeIds.length === 1) {
+        const receipt = await this.proveCsvReceiptFacts(
+          verified,
+          activeIds[0] as string,
+          false,
+          accountId,
+        );
+        if (receipt === null) return null;
+        const ledger = await this.loadCsvCoherentLedger(receipt);
+        if (ledger === null) return null;
+        return Object.freeze({ status: "active" as const, receipt, ledger });
+      }
+      for (const receiptId of rolledBackCandidates) {
+        const receipt = await this.proveCsvReceiptFacts(verified, receiptId, true, accountId);
+        if (receipt === null) continue;
+        const ledger = await this.loadCsvCoherentLedger(receipt);
+        if (ledger === null) continue;
+        return Object.freeze({ status: "rolled-back" as const, receipt, ledger });
+      }
+      return null;
+    });
+  }
+
+  /**
+   * Transaction-local exact proof that one receipt's batch rows, occurrences,
+   * executions, immutable versions, fees, sources, and heads still equal the
+   * complete verified prepared command. Shared by read-only evidence and the
+   * commit duplicate branch so replay success can never bypass reconciliation.
+   */
+  private async proveCsvReceiptFacts(
+    verified: PreparedCsvImport,
+    receiptId: string,
+    rolledBack: boolean,
+    accountId: string,
+  ): Promise<JournalImportReceipt | null> {
+    const preview = verified.preview;
+    const receiptRows = await this.database.query<SqlRow>(
+      `SELECT receipt.id, receipt.batch_id,
+              receipt.source_row_count, receipt.accepted_row_count,
+              receipt.rejected_row_count, receipt.skipped_row_count,
+              receipt.warning_count, receipt.execution_version_count,
+              CAST(receipt.recorded_at_ms AS TEXT) AS recorded_at_ms_text,
+              CAST(rollback.recorded_at_ms AS TEXT) AS rollback_at_ms_text
+         FROM import_receipts AS receipt
+         LEFT JOIN import_rollbacks AS rollback ON rollback.import_receipt_id = receipt.id
+        WHERE receipt.id = ?`,
+      [receiptId],
+    );
+    const row = receiptRows[0];
+    if (receiptRows.length !== 1 || row === undefined) return null;
+    const rollbackMs = requireNullableText(row, "rollback_at_ms_text");
+    if ((rollbackMs === null) === rolledBack) return null;
+    if (
+      requireSafeInteger(row, "source_row_count") !== preview.totalDataRows
+      || requireSafeInteger(row, "accepted_row_count") !== preview.validRows
+      || requireSafeInteger(row, "rejected_row_count") !== preview.rejectedRows
+      || requireSafeInteger(row, "skipped_row_count") !== preview.skippedRows
+    ) {
+      return null;
+    }
+    const executionCount = requireSafeInteger(row, "execution_version_count");
+    const expectedWarnings = preview.issues.filter((issue) => (
+      issue.severity === "warning"
+    )).length + (preview.validRows - executionCount);
+    if (
+      executionCount < 0
+      || executionCount > preview.validRows
+      || requireSafeInteger(row, "warning_count") !== expectedWarnings
+    ) {
+      return null;
+    }
+    const batchId = requireText(row, "batch_id");
+    const previewByRow = new Map(preview.rows.map((previewRow) => [
+      previewRow.source.logicalRow,
+      previewRow,
+    ]));
+    const batchTimeRows = await this.database.query<SqlRow>(
+      "SELECT imported_at_ms FROM import_batches WHERE id = ? LIMIT 1",
+      [batchId],
+    );
+    if (batchTimeRows.length !== 1) return null;
+    const batchImportedAtMs = requireSafeInteger(batchTimeRows[0] as SqlRow, "imported_at_ms");
+
+    // Exact batch source rows: identity, bytes, hashes, normalization.
+    const documentRecords = preview.document.records.slice(1);
+    const sourceRows = await this.database.query<SqlRow>(
+      `SELECT id, row_ordinal, source_text, normalized_row_json, row_sha256
+         FROM import_source_rows
+        WHERE batch_id = ?
+        ORDER BY row_ordinal`,
+      [batchId],
+    );
+    if (sourceRows.length !== documentRecords.length) return null;
+    const sourceRowIdByLogicalRow = new Map<number, string>();
+    const sourceRowOrdinalById = new Map<string, number>();
+    for (const [index, sourceRow] of sourceRows.entries()) {
+      const record = documentRecords[index];
+      if (record === undefined) return null;
+      const normalized = previewByRow.get(record.logicalRow) ?? null;
+      if (
+        requireSafeInteger(sourceRow, "row_ordinal") !== record.logicalRow - 1
+        || requireText(sourceRow, "source_text") !== record.sourceText
+        || requireText(sourceRow, "row_sha256") !== sha256Hex(record.sourceText)
+        || requireText(sourceRow, "normalized_row_json") !== canonicalJson(
+          normalized ?? { skipped: true },
+        )
+      ) {
+        return null;
+      }
+      const sourceRowId = requireText(sourceRow, "id");
+      sourceRowIdByLogicalRow.set(record.logicalRow, sourceRowId);
+      sourceRowOrdinalById.set(sourceRowId, requireSafeInteger(sourceRow, "row_ordinal"));
+    }
+
+    // Exact occurrences: one per accepted preview row, valid kind/owner.
+    const occurrenceRows = await this.database.query<SqlRow>(
+      `SELECT import_source_row_id, execution_id, execution_version_id,
+              occurrence_kind, account_id
+         FROM import_execution_occurrences
+        WHERE import_batch_id = ? AND workspace_id = ?`,
+      [batchId, WORKSPACE_ID],
+    );
+    if (occurrenceRows.length !== preview.validRows) return null;
+    const occurrenceBySourceRowId = new Map<string, SqlRow>();
+    for (const occurrence of occurrenceRows) {
+      const sourceRowId = requireText(occurrence, "import_source_row_id");
+      if (occurrenceBySourceRowId.has(sourceRowId)) return null;
+      occurrenceBySourceRowId.set(sourceRowId, occurrence);
+      const kind = requireText(occurrence, "occurrence_kind");
+      if (
+        requireText(occurrence, "account_id") !== accountId
+        || (kind !== "created" && kind !== "restored" && kind !== "duplicate")
+      ) {
+        return null;
+      }
+    }
+
+    // Per accepted row: instrument/account ownership, immutable version facts,
+    // exact fees, and the exact import source. Kind and counts reconcile.
+    const fallbackOccurrences = new Map<string, number>();
+    const writtenExecutionIds = new Set<string>();
+    const writtenVersionIds = new Set<string>();
+    let newVersionOccurrences = 0;
+    let duplicateOccurrences = 0;
+    for (const previewRow of preview.rows) {
+      const minorUnit = currencyMinorUnit(previewRow.currency);
+      if (minorUnit === null) return null;
+      const instrumentRows = await this.database.query<SqlRow>(
+        `SELECT id, quote_currency_code, multiplier_text
+           FROM instruments
+          WHERE workspace_id = ? AND symbol = ? AND asset_class = 'stock'
+            AND expires_on IS NULL AND strike_price_text IS NULL AND option_right IS NULL`,
+        [WORKSPACE_ID, previewRow.symbol],
+      );
+      if (
+        instrumentRows.length !== 1
+        || requireText(instrumentRows[0] as SqlRow, "quote_currency_code") !== (
+          verified.defaultCurrency
+        )
+        || requireText(instrumentRows[0] as SqlRow, "multiplier_text") !== "1"
+      ) {
+        return null;
+      }
+      const instrumentId = requireText(instrumentRows[0] as SqlRow, "id");
+      const fallbackHash = sha256Hex(canonicalJson({
+        executedAt: previewRow.executedAt,
+        side: previewRow.side,
+        positionEffect: previewRow.positionEffect,
+        quantity: previewRow.quantity,
+        price: previewRow.price,
+      }));
+      const occurrenceKey = `${instrumentId}:${fallbackHash}`;
+      const fallbackOrdinal = (fallbackOccurrences.get(occurrenceKey) ?? 0) + 1;
+      fallbackOccurrences.set(occurrenceKey, fallbackOrdinal);
+      const stableSourceKey = previewRow.executionId === null
+        ? `${PARSER_ID}:v${PARSER_VERSION}:fingerprint:${fallbackHash}:${fallbackOrdinal}`
+        : `${PARSER_ID}:v${PARSER_VERSION}:external:${previewRow.executionId}`;
+      const payloadHash = sha256Hex(canonicalJson({
+        executionId: previewRow.executionId,
+        symbol: previewRow.symbol,
+        side: previewRow.side,
+        positionEffect: previewRow.positionEffect,
+        quantity: previewRow.quantity,
+        price: previewRow.price,
+        fee: previewRow.fee,
+        currency: previewRow.currency,
+        executedAt: previewRow.executedAt,
+      }));
+      const sourceRowId = sourceRowIdByLogicalRow.get(previewRow.source.logicalRow);
+      if (sourceRowId === undefined) return null;
+      const occurrence = occurrenceBySourceRowId.get(sourceRowId);
+      if (occurrence === undefined) return null;
+      const executionId = requireText(occurrence, "execution_id");
+      const executionVersionId = requireText(occurrence, "execution_version_id");
+
+      const executionRows = await this.database.query<SqlRow>(
+        `SELECT account_id, instrument_id
+           FROM executions
+          WHERE id = ? AND workspace_id = ?
+          LIMIT 1`,
+        [executionId, WORKSPACE_ID],
+      );
+      if (
+        executionRows.length !== 1
+        || requireText(executionRows[0] as SqlRow, "account_id") !== accountId
+        || requireText(executionRows[0] as SqlRow, "instrument_id") !== instrumentId
+      ) {
+        return null;
+      }
+
+      const versionRows = await this.database.query<SqlRow>(
+        `SELECT version_number, side, position_effect, quantity_text, price_text,
+                quote_currency_code,
+                CAST(executed_at_us AS TEXT) AS executed_at_us_text,
+                external_order_id, external_execution_id, is_void
+           FROM execution_versions
+          WHERE id = ? AND execution_id = ? AND workspace_id = ?
+          LIMIT 1`,
+        [executionVersionId, executionId, WORKSPACE_ID],
+      );
+      const version = versionRows[0];
+      if (versionRows.length !== 1 || version === undefined) return null;
+      const externalExecutionId = requireNullableText(version, "external_execution_id");
+      const expectedPositionEffect = previewRow.positionEffect === "unspecified"
+        ? "auto"
+        : previewRow.positionEffect;
+      if (
+        requireText(version, "side") !== previewRow.side
+        || requireText(version, "position_effect") !== expectedPositionEffect
+        || requireText(version, "quantity_text") !== previewRow.quantity
+        || requireText(version, "price_text") !== previewRow.price
+        || requireText(version, "quote_currency_code") !== previewRow.currency
+        || requireText(version, "executed_at_us_text") !== (
+          isoToEpochMicroseconds(previewRow.executedAt)
+        )
+        || !isNullableTextNull(version, "external_order_id")
+        || externalExecutionId !== previewRow.executionId
+        // The occurrence must reference the original nonvoid imported
+        // version, for active and rolled-back receipts alike. Rollback may
+        // put a later void version at the head; it never voids this one.
+        || requireSafeInteger(version, "is_void") !== 0
+      ) {
+        return null;
+      }
+
+      const feeMinor = decimalToMinorUnits(previewRow.fee, minorUnit);
+      const feeRows = await this.database.query<SqlRow>(
+        `SELECT fee.component_ordinal, fee.category, fee.currency_code,
+                CAST(fee.cost_minor AS TEXT) AS cost_minor_text,
+                currency.minor_unit_exponent
+           FROM execution_fee_components AS fee
+           JOIN currencies AS currency ON currency.code = fee.currency_code
+          WHERE fee.execution_version_id = ? AND fee.workspace_id = ?
+          ORDER BY fee.component_ordinal`,
+        [executionVersionId, WORKSPACE_ID],
+      );
+      const fee = feeRows[0];
+      if (
+        feeMinor === "0"
+          ? feeRows.length !== 0
+          : feeRows.length !== 1
+            || fee === undefined
+            || requireSafeInteger(fee, "component_ordinal") !== 0
+            || requireText(fee, "category") !== "commission"
+            || requireText(fee, "currency_code") !== previewRow.currency
+            || requireText(fee, "cost_minor_text") !== feeMinor
+            || requireSafeInteger(fee, "minor_unit_exponent") !== minorUnit
+      ) {
+        return null;
+      }
+
+      const batchSourceRows = await this.database.query<SqlRow>(
+        `SELECT 1 AS bound
+           FROM execution_sources
+          WHERE execution_version_id = ? AND workspace_id = ?
+            AND source_kind = 'import' AND import_batch_id = ?
+            AND import_source_row_id = ? AND stable_source_key = ?
+            AND source_payload_sha256 = ?`,
+        [
+          executionVersionId,
+          WORKSPACE_ID,
+          batchId,
+          sourceRowId,
+          stableSourceKey,
+          payloadHash,
+        ],
+      );
+      const versionNumber = requireSafeInteger(version, "version_number");
+      const expectedKind = batchSourceRows.length === 1
+        ? versionNumber === 1 ? "created" : "restored"
+        : "duplicate";
+      if (requireText(occurrence, "occurrence_kind") !== expectedKind) return null;
+      if (expectedKind === "duplicate") {
+        duplicateOccurrences += 1;
+        const duplicateSourceRows = await this.database.query<SqlRow>(
+          `SELECT import_batch_id, import_source_row_id
+             FROM execution_sources
+            WHERE execution_version_id = ? AND workspace_id = ?
+              AND source_kind = 'import' AND stable_source_key = ?
+              AND source_payload_sha256 = ?`,
+          [executionVersionId, WORKSPACE_ID, stableSourceKey, payloadHash],
+        );
+        if (duplicateSourceRows.length !== 1) return null;
+        // The retained source must be the genuine prior writer of this
+        // immutable version: a created/restored occurrence on the same
+        // execution/version with a committed receipt. Cross-batch order is
+        // provable only from strictly earlier wall-clock time; equal or
+        // regressed clocks fail closed rather than inventing chronology.
+        const priorBatchId = requireText(duplicateSourceRows[0] as SqlRow, "import_batch_id");
+        const priorSourceRowId = requireText(
+          duplicateSourceRows[0] as SqlRow,
+          "import_source_row_id",
+        );
+        const writingRows = await this.database.query<SqlRow>(
+          `SELECT occurrence.occurrence_kind, batch.imported_at_ms,
+                  source_row.row_ordinal
+             FROM import_execution_occurrences AS occurrence
+             JOIN import_batches AS batch ON batch.id = occurrence.import_batch_id
+             JOIN import_source_rows AS source_row
+               ON source_row.batch_id = occurrence.import_batch_id
+              AND source_row.id = occurrence.import_source_row_id
+            WHERE occurrence.import_batch_id = ?
+              AND occurrence.import_source_row_id = ?
+              AND occurrence.execution_id = ?
+              AND occurrence.execution_version_id = ?
+              AND occurrence.workspace_id = ?
+            LIMIT 1`,
+          [priorBatchId, priorSourceRowId, executionId, executionVersionId, WORKSPACE_ID],
+        );
+        const writing = writingRows[0];
+        if (writingRows.length !== 1 || writing === undefined) return null;
+        const writingKind = requireText(writing, "occurrence_kind");
+        if (writingKind !== "created" && writingKind !== "restored") return null;
+        const writerReceiptRows = await this.database.query<SqlRow>(
+          `SELECT receipt.id
+             FROM import_receipts AS receipt
+            WHERE receipt.batch_id = ? AND receipt.outcome = 'committed'`,
+          [priorBatchId],
+        );
+        if (writerReceiptRows.length !== 1) return null;
+        if (
+          priorBatchId === batchId
+            ? requireSafeInteger(writing, "row_ordinal") >= (
+                sourceRowOrdinalById.get(sourceRowId) ?? 0
+              )
+            : requireSafeInteger(writing, "imported_at_ms") >= batchImportedAtMs
+        ) {
+          return null;
+        }
+      } else {
+        newVersionOccurrences += 1;
+        writtenExecutionIds.add(executionId);
+        writtenVersionIds.add(executionVersionId);
+      }
+      // Exactly one total source row may exist on each occurrence version:
+      // the expected batch row for created/restored, or the one legitimate
+      // prior import source for duplicate.
+      const totalSourceRows = await this.database.query<SqlRow>(
+        `SELECT COUNT(*) AS total
+           FROM execution_sources
+          WHERE execution_version_id = ? AND workspace_id = ?`,
+        [executionVersionId, WORKSPACE_ID],
+      );
+      if (
+        totalSourceRows.length !== 1
+        || requireSafeInteger(totalSourceRows[0] as SqlRow, "total") !== 1
+      ) {
+        return null;
+      }
+      if (!rolledBack) {
+        const headRows = await this.database.query<SqlRow>(
+          `SELECT head.execution_version_id, version.is_void
+             FROM execution_heads AS head
+             JOIN execution_versions AS version ON version.id = head.execution_version_id
+            WHERE head.execution_id = ?
+            LIMIT 1`,
+          [executionId],
+        );
+        if (
+          headRows.length !== 1
+          || requireText(headRows[0] as SqlRow, "execution_version_id") !== executionVersionId
+          || requireSafeInteger(headRows[0] as SqlRow, "is_void") !== 0
+        ) {
+          return null;
+        }
+      }
+    }
+    if (
+      newVersionOccurrences !== executionCount
+      || writtenExecutionIds.size !== executionCount
+      || writtenVersionIds.size !== executionCount
+      || duplicateOccurrences !== preview.validRows - executionCount
+    ) {
+      return null;
+    }
+    return {
+      id: receiptId,
+      accountId,
+      accountName: verified.accountName,
+      sourceName: verified.sourceName,
+      importedAtUs: `${requireText(row, "recorded_at_ms_text")}000`,
+      sourceRows: preview.totalDataRows,
+      acceptedRows: preview.validRows,
+      rejectedRows: preview.rejectedRows,
+      skippedRows: preview.skippedRows,
+      warningCount: expectedWarnings,
+      executionCount,
+      rolledBackAtUs: rollbackMs === null ? null : `${rollbackMs}000`,
+    };
+  }
+
+  private async loadCsvCoherentLedger(
+    receipt: JournalImportReceipt,
+  ): Promise<JournalLedgerSnapshot | null> {
+    const ledger = await this.loadWithinConnection();
+    const ledgerMatches = ledger.imports.filter((candidate) => candidate.id === receipt.id);
+    if (
+      ledgerMatches.length !== 1
+      || canonicalJson(ledgerMatches[0]) !== canonicalJson(receipt)
+    ) {
+      return null;
+    }
+    return ledger;
+  }
+
 
   async commitManualExecution(
     command: PreparedManualExecution,

@@ -115,9 +115,16 @@ async function injectNextReceiptProjectionFailure(page: Page): Promise<void> {
     if (descriptor === undefined || original === undefined) {
       throw new Error("Intl.DateTimeFormat.prototype.formatToParts is not instrumentable.");
     }
+    // The commit-start lock renders once before the store call; the injected
+    // failure belongs to the post-commit receipt refresh after it.
+    let lockRenderConsumed = false;
     Object.defineProperty(Intl.DateTimeFormat.prototype, "formatToParts", {
       ...descriptor,
       value(this: Intl.DateTimeFormat) {
+        if (!lockRenderConsumed) {
+          lockRenderConsumed = true;
+          return original.call(this);
+        }
         Object.defineProperty(Intl.DateTimeFormat.prototype, "formatToParts", descriptor);
         throw new Error("Injected post-commit receipt projection failure.");
       },

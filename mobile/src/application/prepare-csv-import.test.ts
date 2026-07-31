@@ -343,4 +343,52 @@ describe("CSV preview revision verification", () => {
     } as unknown as PreparedCsvImport;
     expectPreviewChanged(() => verifyPreparedCsvImport(malformed));
   });
+
+  it("captures the prepared command as deeply immutable across every nested value", () => {
+    const prepared = prepare({
+      mapping: {
+        executionId: null,
+        symbol: 0,
+        side: 1,
+        quantity: 2,
+        price: 3,
+        fee: 4,
+        currency: 5,
+        executedAt: 6,
+      },
+    });
+    expect(prepared.preview.status).toBe("ready");
+    expect(Object.isFrozen(prepared)).toBe(true);
+    expect(Object.isFrozen(prepared.mapping)).toBe(true);
+    expect(Object.isFrozen(prepared.preview)).toBe(true);
+    expect(Object.isFrozen(prepared.preview.rows)).toBe(true);
+    expect(Object.isFrozen(prepared.preview.rows[0])).toBe(true);
+    expect(Object.isFrozen(prepared.preview.issues)).toBe(true);
+    expect(Object.isFrozen(prepared.preview.document)).toBe(true);
+    expect(Object.isFrozen(prepared.preview.document.records)).toBe(true);
+    expect(Object.isFrozen(prepared.preview.document.records[0]?.cells)).toBe(true);
+    expect(Object.isFrozen(prepared.preview.document.records[0]?.cells[0])).toBe(true);
+
+    expect(() => {
+      (prepared as { sourceName: string }).sourceName = "other.csv";
+    }).toThrow(TypeError);
+    expect(() => {
+      (prepared.mapping as { symbol: number }).symbol = 9;
+    }).toThrow(TypeError);
+    expect(() => {
+      (prepared.preview as { validRows: number }).validRows = 99;
+    }).toThrow(TypeError);
+    expect(() => {
+      (prepared.preview.rows[0] as { symbol: string }).symbol = "TSLA";
+    }).toThrow(TypeError);
+    expect(() => {
+      (prepared.preview.rows as unknown[]).push({});
+    }).toThrow(TypeError);
+
+    // The same captured command verifies repeatedly with identical identity.
+    const firstVerify = verifyPreparedCsvImport(prepared);
+    expect(firstVerify.revision).toBe(prepared.revision);
+    expect(Object.isFrozen(firstVerify)).toBe(true);
+    expect(verifyPreparedCsvImport(prepared).revision).toBe(prepared.revision);
+  });
 });

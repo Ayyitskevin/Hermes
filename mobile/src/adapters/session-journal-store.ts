@@ -15,6 +15,7 @@ import type {
   JournalStore,
   JournalTradeReviewRecord,
   JournalWorkspaceRecord,
+  CsvImportCommitEvidence,
   ManualExecutionCommitEvidence,
   ManualExecutionCommitResult,
   PreparedCsvImport,
@@ -30,9 +31,11 @@ import {
   JournalPlaybookDefinitionError,
   JournalRestoreError,
   JournalTradeReviewError,
+  CsvImportExactEvidenceUnavailableError,
   ManualExecutionExactEvidenceUnavailableError,
 } from "../application/journal-store";
 import {
+  canonicalJournalArchiveJson,
   createJournalExportArtifact,
   JOURNAL_ARCHIVE_KIND,
   type JournalArchiveJson,
@@ -71,7 +74,12 @@ import type {
 } from "../core/ledger";
 import { normalizeTrades } from "../core/normalize-trades";
 import {
+  epochMicroseconds,
+  feeMinor,
   isEmptySessionJournalPayload,
+  sessionCsvReceiptAnchorMatches,
+  sessionCsvReceiptFactsMatch,
+  sessionCsvReceiptFactsSha256,
   sessionJournalLedgerFromPayload,
   sessionJournalPayloadFromState,
   sessionJournalPayloadsEqual,
@@ -108,6 +116,20 @@ interface SessionManualSubmission extends UnacknowledgedManualExecution {
   command: PreparedManualExecution | null;
 }
 
+interface SessionCsvImportBinding {
+  /** Exact prepared-command identity owned by one receipt; null for legacy. */
+  revision: string | null;
+  command: PreparedCsvImport | null;
+  /**
+   * Durable commit anchor: the receipt ordinal mixed into the receipt ID at
+   * commit. Restore and runtime proof recompute the ID from revision, receipt
+   * recorded time, and this ordinal instead of trusting mutable index fields.
+   */
+  receiptOrdinal: number | null;
+  /** Digest of the receipt's immutable result facts; null for legacy. */
+  receiptFactsSha256: string | null;
+}
+
 interface SessionReviewSubmission {
   readonly revision: string;
   readonly reviewId: string;
@@ -118,28 +140,6 @@ export interface SessionJournalRuntime {
 }
 
 const DEFAULT_RUNTIME: SessionJournalRuntime = { nowMs: () => Date.now() };
-
-function epochMicroseconds(instant: string): string {
-  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(instant);
-  if (match === null) throw new Error(`Unsupported execution timestamp: ${instant}`);
-  const milliseconds = Date.parse(`${match[1]}.000Z`);
-  if (!Number.isSafeInteger(milliseconds) || milliseconds < 0) {
-    throw new Error(`Execution timestamp is outside the journal range: ${instant}`);
-  }
-  const fraction = match[2] ?? "";
-  if (/[^0]/.test(fraction.slice(6))) {
-    throw new Error("Execution timestamps may contain at most microsecond precision.");
-  }
-  return String((BigInt(milliseconds) / 1000n) * 1_000_000n + BigInt(fraction.slice(0, 6).padEnd(6, "0")));
-}
-
-function feeMinor(value: string, exponent: number): string {
-  const [whole = "0", fraction = ""] = value.split(".", 2);
-  if (/[^0]/.test(fraction.slice(exponent))) {
-    throw new Error("Fee precision exceeds the selected currency's minor unit.");
-  }
-  return `${whole}${fraction.slice(0, exponent).padEnd(exponent, "0")}`.replace(/^0+(?=[0-9])/, "");
-}
 
 function normalizedName(value: string): string {
   return value.normalize("NFC").trim().replace(/\s+/gu, " ").toLocaleLowerCase("en-US");
@@ -175,6 +175,19 @@ function samePreparedManualExecution(
     && left.executedAt === right.executedAt
     && left.occurredAtUs === right.occurredAtUs
     && left.revision === right.revision;
+}
+
+/**
+ * Order-independent exact equality for frozen prepared CSV commands. Restored
+ * bindings pass through key-sorting canonical JSON, so property insertion
+ * order is not evidence; the complete canonical content is.
+ */
+function samePreparedCsvImport(
+  left: PreparedCsvImport,
+  right: PreparedCsvImport,
+): boolean {
+  return canonicalJournalArchiveJson(left as unknown as JournalArchiveJson)
+    === canonicalJournalArchiveJson(right as unknown as JournalArchiveJson);
 }
 
 function tradeSubjectsForProjection(
@@ -367,6 +380,8 @@ export class SessionJournalStore implements JournalStore {
   private inactiveExecutions = new Map<string, SessionExecution>();
   private receipts: JournalImportReceipt[] = [];
   private receiptByRevision = new Map<string, string>();
+  /** Append-only receipt-owned exact import identity; rollback never rewrites it. */
+  private csvImportBindings = new Map<string, SessionCsvImportBinding>();
   private manualSubmissions = new Map<string, SessionManualSubmission>();
   /** One entry per rolled-back receipt; null until immutable reason persistence ships. */
   private rollbackReasons = new Map<string, string | null>();
@@ -409,6 +424,7 @@ export class SessionJournalStore implements JournalStore {
       inactiveExecutions: this.inactiveExecutions,
       receipts: this.receipts,
       receiptByRevision: this.receiptByRevision,
+      csvImportBindings: this.csvImportBindings,
       manualSubmissions: this.manualSubmissions,
       rollbackReasons: this.rollbackReasons,
       reviewVersions: this.reviewVersions,
@@ -542,7 +558,7 @@ export class SessionJournalStore implements JournalStore {
       },
       payload: {
         kind: "browser-session-state",
-        version: 4,
+        version: 5,
         data: archiveData,
       },
       attachments: { version: 1, entries: [] },
@@ -623,6 +639,7 @@ export class SessionJournalStore implements JournalStore {
     const nextInactiveExecutions = new Map(payload.inactiveExecutions);
     const nextReceipts = [...payload.receipts];
     const nextReceiptByRevision = new Map(payload.receiptByRevision);
+    const nextCsvImportBindings = new Map(payload.csvImportBindings);
     const nextManualSubmissions = new Map(payload.manualSubmissions);
     const nextRollbackReasons = new Map(payload.rollbackReasons);
     const nextReviewVersions = [...payload.reviewVersions];
@@ -661,6 +678,7 @@ export class SessionJournalStore implements JournalStore {
     this.inactiveExecutions = nextInactiveExecutions;
     this.receipts = nextReceipts;
     this.receiptByRevision = nextReceiptByRevision;
+    this.csvImportBindings = nextCsvImportBindings;
     this.manualSubmissions = nextManualSubmissions;
     this.rollbackReasons = nextRollbackReasons;
     this.reviewVersions = nextReviewVersions;
@@ -699,36 +717,52 @@ export class SessionJournalStore implements JournalStore {
         issues: verified.preview.issues,
       });
     }
-    const minorUnit = currencyMinorUnit(command.defaultCurrency);
+    const minorUnit = currencyMinorUnit(verified.defaultCurrency);
     if (minorUnit === null) {
       throw new JournalImportError({
         code: "preview_changed",
-        message: `${command.defaultCurrency} is not yet supported by the execution ledger.`,
+        message: `${verified.defaultCurrency} is not yet supported by the execution ledger.`,
       });
     }
-    const existingReceiptId = this.receiptByRevision.get(command.revision);
+    const existingReceiptId = this.receiptByRevision.get(verified.revision);
     if (existingReceiptId !== undefined) {
       const existingReceipt = this.receipts.find((receipt) => receipt.id === existingReceiptId);
-      if (existingReceipt === undefined) throw new Error("Session receipt index is inconsistent.");
+      const existingBinding = this.csvImportBindings.get(existingReceiptId);
+      if (existingReceipt === undefined || existingBinding === undefined) {
+        throw new Error("Session receipt index is inconsistent.");
+      }
       if (existingReceipt.rolledBackAtUs === null) {
+        // The revision index only nominates; the receipt-owned complete
+        // command binding is the exact duplicate proof.
+        if (existingBinding.revision === null || existingBinding.command === null) {
+          throw new CsvImportExactEvidenceUnavailableError();
+        }
+        if (
+          existingBinding.revision !== verified.revision
+          || !samePreparedCsvImport(existingBinding.command, verified)
+          || !this.csvReceiptMatchesCommand(existingReceipt, verified)
+        ) {
+          throw new Error("Session receipt index is inconsistent.");
+        }
         return { outcome: "duplicate", receipt: existingReceipt, ledger: await this.load() };
       }
     }
 
     const nowMs = this.runtime.nowMs();
+    const receiptOrdinal = this.nextReceiptOrdinal;
     const receiptId = `session-receipt:${sha256Hex(
-      `${command.revision}:${nowMs}:${this.nextReceiptOrdinal}`,
+      `${verified.revision}:${nowMs}:${receiptOrdinal}`,
     )}`;
     this.nextReceiptOrdinal += 1;
     const nextWorkspace = this.workspace ?? {
       id: "session-workspace",
       name: "My Journal",
-      defaultCurrency: command.defaultCurrency,
-      timeZone: command.timeZone,
+      defaultCurrency: verified.defaultCurrency,
+      timeZone: verified.timeZone,
     };
     if (
-      nextWorkspace.defaultCurrency !== command.defaultCurrency
-      || nextWorkspace.timeZone !== command.timeZone
+      nextWorkspace.defaultCurrency !== verified.defaultCurrency
+      || nextWorkspace.timeZone !== verified.timeZone
     ) {
       throw new JournalImportError({
         code: "preview_changed",
@@ -737,12 +771,12 @@ export class SessionJournalStore implements JournalStore {
     }
 
     const nextAccounts = [...this.accounts];
-    let account = nextAccounts.find((candidate) => candidate.name === command.accountName);
+    let account = nextAccounts.find((candidate) => candidate.name === verified.accountName);
     if (account === undefined) {
       account = {
-        id: `session-account:${sha256Hex(command.accountName)}`,
-        name: command.accountName,
-        baseCurrency: command.defaultCurrency,
+        id: `session-account:${sha256Hex(verified.accountName)}`,
+        name: verified.accountName,
+        baseCurrency: verified.defaultCurrency,
       };
       nextAccounts.push(account);
     }
@@ -762,7 +796,7 @@ export class SessionJournalStore implements JournalStore {
           id: `session-instrument:${sha256Hex(row.symbol)}`,
           symbol: row.symbol,
           assetClass: "stock",
-          quoteCurrency: command.defaultCurrency,
+          quoteCurrency: verified.defaultCurrency,
           multiplier: "1",
         };
         nextInstruments.push(instrument);
@@ -859,7 +893,7 @@ export class SessionJournalStore implements JournalStore {
       id: receiptId,
       accountId: account.id,
       accountName: account.name,
-      sourceName: command.sourceName,
+      sourceName: verified.sourceName,
       importedAtUs: `${nowMs}000`,
       sourceRows: verified.preview.totalDataRows,
       acceptedRows: verified.preview.validRows,
@@ -878,8 +912,99 @@ export class SessionJournalStore implements JournalStore {
     this.inactiveExecutions = nextInactiveExecutions;
     this.nextExecutionSequence = nextExecutionSequence;
     this.receipts = [receipt, ...this.receipts];
-    this.receiptByRevision.set(command.revision, receipt.id);
+    this.receiptByRevision.set(verified.revision, receipt.id);
+    this.csvImportBindings.set(receiptId, {
+      revision: verified.revision,
+      command: verified,
+      receiptOrdinal,
+      receiptFactsSha256: sessionCsvReceiptFactsSha256(receipt),
+    });
     return { outcome: "committed", receipt, ledger: await this.load() };
+  }
+
+  /**
+   * Independent exact bind between one receipt and the complete verified
+   * command: workspace/account identity, row counts, warning formula, and a
+   * per-row execution content multiset derived exactly as commit derives it.
+   * The revision index may nominate a receipt; it is never proof on its own.
+   */
+  private csvReceiptMatchesCommand(
+    receipt: JournalImportReceipt,
+    verified: PreparedCsvImport,
+  ): boolean {
+    // The receipt-owned complete command binding is the identity proof;
+    // everything below is receipt/ledger coherence, never identity inference.
+    const binding = this.csvImportBindings.get(receipt.id);
+    if (
+      binding === undefined
+      || binding.revision !== verified.revision
+      || binding.command === null
+      || !samePreparedCsvImport(binding.command, verified)
+      || !sessionCsvReceiptAnchorMatches(receipt, binding)
+    ) {
+      return false;
+    }
+    return sessionCsvReceiptFactsMatch(
+      {
+        workspace: this.workspace,
+        accounts: this.accounts,
+        instruments: this.instruments,
+        activeExecutions: this.executions,
+        inactiveExecutions: this.inactiveExecutions,
+        receiptCount: this.receipts.length,
+      },
+      receipt,
+      verified,
+    );
+  }
+
+  async loadCsvImportCommitEvidence(
+    command: PreparedCsvImport,
+  ): Promise<CsvImportCommitEvidence | null> {
+    this.assertOpen();
+    const verified = verifyPreparedCsvImport(command);
+    if (verified.preview.rows.length === 0) {
+      throw new JournalImportError({
+        code: "preview_changed",
+        message: "The CSV has no valid execution rows to import.",
+        issues: verified.preview.issues,
+      });
+    }
+    const activeMatches = this.receipts.filter((receipt) => (
+      receipt.rolledBackAtUs === null && this.csvReceiptMatchesCommand(receipt, verified)
+    ));
+    if (activeMatches.length > 1) return null;
+    const active = activeMatches[0];
+    if (active !== undefined) {
+      const indexedReceiptId = this.receiptByRevision.get(verified.revision);
+      // An active exact receipt without its index entry, or an index rebound
+      // to another receipt, is incoherent — never proof.
+      if (indexedReceiptId !== active.id) return null;
+      const ledger = await this.load();
+      const ledgerMatches = ledger.imports.filter((candidate) => candidate.id === active.id);
+      if (ledgerMatches.length !== 1 || ledgerMatches[0] !== active) return null;
+      return Object.freeze({ status: "active" as const, receipt: active, ledger });
+    }
+    // Several exact historical receipts are legitimate after rollback/reimport
+    // cycles: classify the newest coherent one by numeric receipt recorded
+    // time — never rollback time, never lexical decimal comparison — then by
+    // stable receipt ID. Malformed timestamps fail closed as generic errors.
+    const rolledBackMatches = this.receipts
+      .filter((receipt) => (
+        receipt.rolledBackAtUs !== null && this.csvReceiptMatchesCommand(receipt, verified)
+      ))
+      .sort((left, right) => {
+        const leftMs = BigInt(left.importedAtUs);
+        const rightMs = BigInt(right.importedAtUs);
+        if (rightMs !== leftMs) return rightMs > leftMs ? 1 : -1;
+        return stableCompare(right.id, left.id);
+      });
+    const rolledBack = rolledBackMatches[0];
+    if (rolledBack === undefined) return null;
+    const ledger = await this.load();
+    const ledgerMatches = ledger.imports.filter((candidate) => candidate.id === rolledBack.id);
+    if (ledgerMatches.length !== 1 || ledgerMatches[0] !== rolledBack) return null;
+    return Object.freeze({ status: "rolled-back" as const, receipt: rolledBack, ledger });
   }
 
   async commitManualExecution(

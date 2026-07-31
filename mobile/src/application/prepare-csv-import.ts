@@ -313,10 +313,18 @@ export function prepareCsvImport(input: PrepareCsvImportInput): PreparedCsvImpor
     preview,
   };
 
-  return {
+  // The captured command is deeply immutable: every later verification,
+  // commit attempt, and evidence read derives from this exact snapshot.
+  return deepFreeze({
     revision: csvImportRevision(revisionInput),
     ...revisionInput,
-  };
+  });
+}
+
+function deepFreeze<Value>(value: Value): Value {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value;
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  return Object.freeze(value);
 }
 
 /**

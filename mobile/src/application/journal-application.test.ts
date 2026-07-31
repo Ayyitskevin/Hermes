@@ -15,6 +15,8 @@ import {
   parseJournalArchive,
 } from "./journal-archive";
 import type {
+  CsvImportCommitEvidence,
+  CsvImportCommitResult,
   DailyJournalCommitResult,
   JournalPlaybookDefinitionRecord,
   PlaybookDefinitionCommitResult,
@@ -25,11 +27,14 @@ import type {
 } from "./journal-store";
 import {
   JournalDailyEntryError,
+  JournalImportError,
   JournalManualExecutionError,
   JournalRestoreError,
   JournalTradeReviewError,
 } from "./journal-store";
 import {
+  CsvImportCommitStatusUncertainError,
+  CsvImportRolledBackError,
   DailyJournalCommitStatusUncertainError,
   JournalApplication,
   JournalRestoreCommitStatusUncertainError,
@@ -37,6 +42,8 @@ import {
   PlaybookDefinitionCommitStatusUncertainError,
   TradeReviewCommitStatusUncertainError,
 } from "./journal-application";
+import { prepareCsvImport } from "./prepare-csv-import";
+import type { PreparedCsvImport } from "./journal-store";
 import type { PreparedDailyJournalEntry } from "./prepare-daily-journal";
 import { prepareDailyJournalEntry } from "./prepare-daily-journal";
 import type { PreparedJournalRestore } from "./journal-restore";
@@ -536,7 +543,11 @@ describe("JournalApplication manual recovery", () => {
       const v4Payload = structuredClone(
         artifact.archive.payload.data,
       ) as unknown as SessionJournalPayload;
-      const { rollbackReasons: _rollbackReasons, ...legacyBase } = v4Payload;
+      const {
+        rollbackReasons: _rollbackReasons,
+        csvImportBindings: _csvImportBindings,
+        ...legacyBase
+      } = v4Payload;
       const v3Payload: SessionJournalPayloadV3 = {
         ...legacyBase,
         stateVersion: 3,
@@ -580,6 +591,256 @@ describe("JournalApplication manual recovery", () => {
       expect(afterPayload.manualSubmissions[0]?.[1].command).toBeNull();
     } finally {
       await source.close();
+      await application.close();
+    }
+  });
+});
+
+describe("JournalApplication CSV import recovery", () => {
+  const csvImportCommand = (
+    overrides: Partial<Parameters<typeof prepareCsvImport>[0]> = {},
+  ): PreparedCsvImport => prepareCsvImport({
+    rawInput: "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+      + "csv-1,AAPL,BUY,1,100,0,USD,2026-07-01T14:30:00Z",
+    sourceName: "fills.csv",
+    accountName: "Primary brokerage",
+    timeZone: "UTC",
+    defaultCurrency: "USD",
+    ...overrides,
+  });
+
+  class CountingCsvStore extends SessionJournalStore {
+    commitCalls = 0;
+    evidenceCalls = 0;
+    readonly commitCommands: PreparedCsvImport[] = [];
+    override async commitCsvImport(command: PreparedCsvImport): Promise<CsvImportCommitResult> {
+      this.commitCalls += 1;
+      this.commitCommands.push(command);
+      return super.commitCsvImport(command);
+    }
+    override async loadCsvImportCommitEvidence(
+      command: PreparedCsvImport,
+    ): Promise<CsvImportCommitEvidence | null> {
+      this.evidenceCalls += 1;
+      return super.loadCsvImportCommitEvidence(command);
+    }
+  }
+
+  it("reconciles one exact duplicate when every bridge commit response is lost", async () => {
+    class LostResponseCsvStore extends CountingCsvStore {
+      override async commitCsvImport(command: PreparedCsvImport): Promise<CsvImportCommitResult> {
+        await super.commitCsvImport(command);
+        throw new Error("Native bridge response was lost.");
+      }
+    }
+    const store = new LostResponseCsvStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const command = csvImportCommand();
+      const recovered = await application.commitCsvSafely(command);
+      expect(recovered.outcome).toBe("duplicate");
+      expect(store.commitCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+      expect(store.commitCommands).toEqual([command, command]);
+      expect(recovered.ledger.imports).toHaveLength(1);
+      expect(recovered.ledger.executions).toHaveLength(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("retries the same frozen command once after an unknown pre-commit failure", async () => {
+    class PreCommitFlakyCsvStore extends CountingCsvStore {
+      override async commitCsvImport(command: PreparedCsvImport): Promise<CsvImportCommitResult> {
+        if (this.commitCalls === 0) {
+          this.commitCalls += 1;
+          this.commitCommands.push(command);
+          throw new Error("Native bridge is unavailable.");
+        }
+        return super.commitCsvImport(command);
+      }
+    }
+    const store = new PreCommitFlakyCsvStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const command = csvImportCommand();
+      const committed = await application.commitCsvSafely(command);
+      expect(committed.outcome).toBe("committed");
+      expect(store.commitCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(0);
+      expect(store.commitCommands).toEqual([command, command]);
+      expect(committed.ledger.imports).toHaveLength(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("escapes a deterministic conflict after exactly one call without evidence", async () => {
+    class ConflictCsvStore extends CountingCsvStore {
+      override async commitCsvImport(): Promise<never> {
+        this.commitCalls += 1;
+        throw new JournalImportError({
+          code: "execution_changed",
+          message: "A row conflicts with an existing execution.",
+        });
+      }
+    }
+    const store = new ConflictCsvStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      await expect(application.commitCsvSafely(csvImportCommand()))
+        .rejects.toBeInstanceOf(JournalImportError);
+      expect(store.commitCalls).toBe(1);
+      expect(store.evidenceCalls).toBe(0);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("runs exact evidence when a generic failure precedes a domain error", async () => {
+    class FlakyThenConflictStore extends CountingCsvStore {
+      override async commitCsvImport(command: PreparedCsvImport): Promise<CsvImportCommitResult> {
+        this.commitCalls += 1;
+        this.commitCommands.push(command);
+        if (this.commitCalls === 1) throw new Error("Native bridge is unavailable.");
+        throw new JournalImportError({
+          code: "preview_changed",
+          message: "The CSV no longer matches the displayed preview.",
+        });
+      }
+    }
+    const store = new FlakyThenConflictStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      // The later domain error is not false proof of non-commit: evidence
+      // decides, and absent evidence is typed uncertainty.
+      await expect(application.commitCsvSafely(csvImportCommand()))
+        .rejects.toBeInstanceOf(CsvImportCommitStatusUncertainError);
+      expect(store.commitCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+      expect((await store.load()).imports).toHaveLength(0);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("returns typed uncertainty after two unknown outcomes and a failed evidence read", async () => {
+    class UnavailableCsvStore extends CountingCsvStore {
+      override async commitCsvImport(): Promise<never> {
+        this.commitCalls += 1;
+        throw new Error("Native bridge is unavailable.");
+      }
+      override async loadCsvImportCommitEvidence(): Promise<never> {
+        this.evidenceCalls += 1;
+        throw new Error("Native bridge is unavailable.");
+      }
+    }
+    const store = new UnavailableCsvStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      await expect(application.commitCsvSafely(csvImportCommand()))
+        .rejects.toBeInstanceOf(CsvImportCommitStatusUncertainError);
+      expect(store.commitCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("classifies exact rolled-back evidence distinctly, never as an active duplicate", async () => {
+    class UnstableCsvStore extends CountingCsvStore {
+      failCommits = false;
+      override async commitCsvImport(command: PreparedCsvImport): Promise<CsvImportCommitResult> {
+        this.commitCalls += 1;
+        this.commitCommands.push(command);
+        if (this.failCommits) throw new Error("Native bridge response was lost.");
+        return super.commitCsvImport(command);
+      }
+    }
+    const store = new UnstableCsvStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const command = csvImportCommand();
+      const committed = await store.commitCsvImport(command);
+      await store.rollbackImport(committed.receipt.id, "Import used the wrong account");
+      store.failCommits = true;
+      store.commitCalls = 0;
+      store.commitCommands.length = 0;
+
+      const failure = await application.commitCsvSafely(command).then(
+        () => {
+          throw new Error("Expected rolled-back classification.");
+        },
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(CsvImportRolledBackError);
+      expect((failure as CsvImportRolledBackError).receipt.id).toBe(committed.receipt.id);
+      expect(store.commitCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+      expect((await store.load()).imports.filter((receipt) => (
+        receipt.rolledBackAtUs === null
+      ))).toHaveLength(0);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("converts an evidence domain error to typed uncertainty after an unknown commit", async () => {
+    class LostThenEvidenceErrorStore extends CountingCsvStore {
+      override async commitCsvImport(command: PreparedCsvImport): Promise<CsvImportCommitResult> {
+        await super.commitCsvImport(command);
+        throw new Error("Native bridge response was lost.");
+      }
+      override async loadCsvImportCommitEvidence(): Promise<never> {
+        this.evidenceCalls += 1;
+        throw new JournalImportError({
+          code: "preview_changed",
+          message: "The CSV no longer matches the displayed preview.",
+        });
+      }
+    }
+    const store = new LostThenEvidenceErrorStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const command = csvImportCommand();
+      // Both commits landed but every response was lost; the evidence domain
+      // error cannot prove non-commit, so the outcome is typed uncertainty
+      // with the private detail kept out of the public message.
+      const failure = await application.commitCsvSafely(command).then(
+        () => {
+          throw new Error("Expected typed uncertainty.");
+        },
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(CsvImportCommitStatusUncertainError);
+      expect(failure).not.toBeInstanceOf(JournalImportError);
+      expect((failure as Error).message).toBe(
+        "Hermes could not confirm whether this exact CSV import committed."
+          + " Do not choose or prepare the file again;"
+          + " check the status of this exact prepared import.",
+      );
+      expect((failure as Error).message).not.toContain("preview");
+      expect(store.commitCalls).toBe(2);
+      expect(store.evidenceCalls).toBe(1);
+      expect((await store.load()).imports).toHaveLength(1);
+      expect((await store.load()).executions).toHaveLength(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("rejects a tampered prepared command deterministically without evidence", async () => {
+    const store = new CountingCsvStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const command = csvImportCommand();
+      const tampered = { ...command, sourceName: "other.csv" };
+      await expect(application.commitCsvSafely(tampered))
+        .rejects.toBeInstanceOf(JournalImportError);
+      expect(store.commitCalls).toBe(1);
+      expect(store.evidenceCalls).toBe(0);
+      expect((await store.load()).imports).toHaveLength(0);
+    } finally {
       await application.close();
     }
   });
@@ -1354,7 +1615,7 @@ describe("JournalApplication user-data export", () => {
       expect(parsed).toMatchObject({
         kind: "hermes-journal-export",
         formatVersion: 1,
-        payload: { kind: "browser-session-state", version: 4 },
+        payload: { kind: "browser-session-state", version: 5 },
       });
       expect(artifact.fileName).toMatch(/^hermes-journal-export-.*\.json$/);
     } finally {
