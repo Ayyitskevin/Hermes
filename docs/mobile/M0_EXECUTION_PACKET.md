@@ -6,9 +6,9 @@ This packet translates
 [the production game plan](PRODUCTION_GAME_PLAN.md) into the smallest ordered
 implementation milestone that can produce a truthful native-beta candidate.
 It is written for the current Stage 0 lane (`kimi` or `claude-code`), followed
-by Codex and Sonnet review. It does not authorize a push, merge, security
-boundary change, price, license change, deletion feature, App Store action, or
-public release.
+by one risk-scaled Codex cross-agent review and human sign-off for any RED
+boundary. It does not authorize a push, merge, security boundary change, price,
+license change, deletion feature, App Store action, or public release.
 
 ## M0 decision
 
@@ -31,7 +31,7 @@ Success is one exact candidate SHA with:
 - the OpenCode workflow removed, or still held behind a separately approved
   design that runs no mutable code with secrets;
 - the full Linux/browser/iOS-copy gate and hosted CI green at the same SHA; and
-- a structured handoff to Codex, then Sonnet.
+- a structured handoff to Codex, with human sign-off for any RED item.
 
 Passing M0 proves serialized TypeScript/SQL.js and browser behavior. It does
 **not** prove a native bridge, two scenes, CocoaPods, Xcode, SQLCipher, Keychain,
@@ -108,8 +108,8 @@ verified work directly to `main`.
 
 Do not squash the two retained product commits into the recovery fixes. Do not
 push the branch until its local acceptance gate is green. A pull request is
-optional; the isolated branch and exact-SHA Codex/Sonnet review are the actual
-gates.
+optional; the isolated branch, exact-SHA Codex review, and any required human
+sign-off are the actual gates.
 
 ## Execution order
 
@@ -125,8 +125,8 @@ owner authorizes M0 and records D5 as remove or retain
   → beta-scope and issue drafts
   → full local gate
   → hosted CI at exact SHA
-  → Codex review
-  → Sonnet final review
+  → Codex cross-agent review
+  → human sign-off for any RED/security item
 ```
 
 Do not parallel-edit `journal-store.ts`, either store adapter, or `app.ts`.
@@ -623,9 +623,9 @@ Codex spot-checks at minimum:
 - every workflow action reference and OpenCode disposition; and
 - exact-head hosted CI.
 
-Sonnet performs the final coherence review. M1 does not start until the M0
-handoff is complete and Sonnet's open items are either closed or explicitly
-accepted.
+Codex performs the one required cross-agent coherence review. M1 does not start
+until the M0 handoff is complete, Codex's open items are closed or explicitly
+accepted, and every RED/security item has human sign-off.
 
 ## Full local acceptance gate
 

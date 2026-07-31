@@ -417,7 +417,8 @@ Owner answers D1–D5. Then Stage 0 opens the M0 implementation slice:
 4. apply the explicitly approved CI/dependency hardening;
 5. publish the exact beta scope and M1–M6 GitHub backlog;
 6. run the full Linux gate and exact-head hosted CI;
-7. hand the result to Codex, then Sonnet, before starting M1 on a Mac.
+7. hand the result to Codex for the one risk-scaled cross-agent review, then
+   obtain human sign-off for any RED item before starting M1 on a Mac.
 
 No price, license, destructive deletion flow, App Store record, upload, or
 public release is authorized by this plan.
