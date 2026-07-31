@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { prepareCsvImport } from "../application/prepare-csv-import";
 import type { JournalPlaybookDefinitionRecord } from "../application/journal-store";
+import { JournalManualExecutionError } from "../application/journal-store";
 import { preparePlaybookDefinition } from "../application/prepare-playbook-definition";
 import {
   prepareManualExecution,
@@ -116,6 +117,75 @@ describe("browser session journal ownership", () => {
       });
     } finally {
       await store.close();
+    }
+  });
+
+  it("proves exact manual commit evidence only for the frozen prepared command", async () => {
+    const store = new SessionJournalStore();
+    try {
+      const command = manual("7");
+      const committed = await store.commitManualExecution(command);
+
+      await expect(store.loadManualExecutionCommitEvidence(manual("8")))
+        .resolves.toBeNull();
+
+      const evidence = await store.loadManualExecutionCommitEvidence(command);
+      expect(evidence?.executionId).toBe(committed.executionId);
+      expect(evidence?.ledger.executions.map((execution) => execution.id))
+        .toEqual([committed.executionId]);
+
+      // Exact replay preserves the evidence without mutating it.
+      await store.commitManualExecution(command);
+      const replay = await store.loadManualExecutionCommitEvidence(command);
+      expect(replay?.executionId).toBe(committed.executionId);
+
+      // A changed canonical command is a deterministic conflict, never success.
+      await expect(store.loadManualExecutionCommitEvidence(manual("7", { price: "101" })))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      await expect(store.loadManualExecutionCommitEvidence(manual("7", { fee: "1" })))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      await expect(store.loadManualExecutionCommitEvidence({
+        ...command,
+        enteredAt: "2026-07-01T09:31:00",
+      })).rejects.toBeInstanceOf(JournalManualExecutionError);
+
+      const ledger = await store.load();
+      expect(ledger.executions).toHaveLength(1);
+      expect(ledger.executions[0]?.price).toBe("100");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("keeps exact manual evidence provable after export key-order normalization", async () => {
+    const source = new SessionJournalStore();
+    const restored = new SessionJournalStore();
+    try {
+      const command = manual("7");
+      const committed = await source.commitManualExecution(command);
+      const artifact = await source.exportUserData();
+      await restored.commitUserDataRestore(
+        await restored.prepareUserDataRestore(artifact.contents),
+      );
+
+      // Canonical export JSON sorts object keys: the restored command carries
+      // sorted property order while prepareManualExecution rebuilds
+      // constructor order. Exact evidence must survive that difference.
+      const evidence = await restored.loadManualExecutionCommitEvidence(command);
+      expect(evidence?.executionId).toBe(committed.executionId);
+
+      const duplicate = await restored.commitManualExecution(command);
+      expect(duplicate).toMatchObject({
+        outcome: "duplicate",
+        executionId: committed.executionId,
+      });
+
+      const after = await restored.exportUserData();
+      expect(after.archive.stateSha256).toBe(artifact.archive.stateSha256);
+      expect(after.archive.reportSha256).toBe(artifact.archive.reportSha256);
+    } finally {
+      await source.close();
+      await restored.close();
     }
   });
 

@@ -14,6 +14,7 @@ import type {
   JournalTradeSubjectRecord,
   JournalTradeReviewRecord,
   JournalWorkspaceRecord,
+  ManualExecutionCommitEvidence,
   ManualExecutionCommitResult,
   DailyJournalCommitResult,
   PreparedTradeReviewBatch,
@@ -29,6 +30,7 @@ import {
   JournalPlaybookDefinitionError,
   JournalRestoreError,
   JournalTradeReviewError,
+  ManualExecutionExactEvidenceUnavailableError,
 } from "../../application/journal-store";
 import {
   type PreparedPlaybookDefinitionCommand,
@@ -47,6 +49,7 @@ import {
 } from "../../application/journal-archive-derived";
 import { workspaceSnapshotFromLedger } from "../../application/workspace-snapshot";
 import {
+  manualExecutionSourcePayloadHash,
   type PreparedManualExecution,
   verifyPreparedManualExecution,
 } from "../../application/prepare-manual-execution";
@@ -190,6 +193,43 @@ function requireSafeInteger(row: SqlRow, column: string): number {
     throw new Error(`SQLite returned an invalid ${column} value.`);
   }
   return value;
+}
+
+/**
+ * Proof-critical nullable TEXT check. A missing/undefined bridge column is a
+ * malformed result (generic error), never silently treated as SQL NULL.
+ */
+function isNullableTextNull(row: SqlRow, column: string): boolean {
+  if (!(column in row) || row[column] === undefined) {
+    throw new Error(`SQLite returned a malformed proof row missing ${column}.`);
+  }
+  const value = row[column];
+  if (value === null) return true;
+  if (typeof value === "string") return false;
+  throw new Error(`SQLite returned an invalid ${column} value.`);
+}
+
+/**
+ * Proof-critical nullable safe-integer check. A missing/undefined bridge
+ * column is a malformed result (generic error), never silently SQL NULL.
+ */
+function isNullableIntegerNull(row: SqlRow, column: string): boolean {
+  if (!(column in row) || row[column] === undefined) {
+    throw new Error(`SQLite returned a malformed proof row missing ${column}.`);
+  }
+  const value = row[column];
+  if (value === null) return true;
+  if (typeof value === "number" && Number.isSafeInteger(value)) return false;
+  throw new Error(`SQLite returned an invalid ${column} value.`);
+}
+
+/**
+ * Strict nullable TEXT value reader for proof-critical columns. Unlike the
+ * permissive nullableText, a missing/undefined/wrong-typed bridge column is a
+ * generic malformed-result failure, never a silent SQL NULL.
+ */
+function requireNullableText(row: SqlRow, column: string): string | null {
+  return isNullableTextNull(row, column) ? null : requireText(row, column);
 }
 
 function canonicalJson(value: unknown): string {
@@ -1336,25 +1376,9 @@ export class SqliteJournalStore implements JournalStore {
     const verified = verifyPreparedManualExecution(command);
     const transactionResult = await this.database.transaction(async () => {
       const nowMs = this.runtime.nowMs();
-      await this.ensureWorkspace(
-        verified,
-        verified.defaultCurrency,
-        verified.minorUnit,
-        nowMs,
-        "manual",
-      );
-      const accountId = await this.ensureAccount(
-        verified.accountName,
-        verified.defaultCurrency,
-        nowMs,
-      );
-      const instrumentId = await this.ensureInstrument(
-        verified.symbol,
-        verified.defaultCurrency,
-        verified.assetClass,
-        nowMs,
-      );
       const commandJson = canonicalJson(verified);
+      // Submission and identity reconciliation precede any metadata ensure or
+      // write: retry success must prove durable exact state, never create it.
       const submissionRows = await this.database.query<SqlRow>(
         `SELECT revision_sha256, command_json, state, execution_id
            FROM manual_execution_submissions
@@ -1363,23 +1387,9 @@ export class SqliteJournalStore implements JournalStore {
         [verified.submissionId, WORKSPACE_ID],
       );
       const submission = submissionRows[0];
-      let submissionState: "pending" | "committed";
-      if (submission === undefined) {
-        await this.database.run(
-          `INSERT INTO manual_execution_submissions (
-            submission_id, workspace_id, revision_sha256, command_json,
-            state, created_at_ms
-          ) VALUES (?, ?, ?, ?, 'pending', ?)`,
-          [
-            verified.submissionId,
-            WORKSPACE_ID,
-            verified.revision,
-            commandJson,
-            nowMs,
-          ],
-        );
-        submissionState = "pending";
-      } else {
+      let submissionState: "pending" | "committed" | null = null;
+      let linkedExecutionId: string | null = null;
+      if (submission !== undefined) {
         if (
           requireText(submission, "revision_sha256") !== verified.revision
           || requireText(submission, "command_json") !== commandJson
@@ -1394,6 +1404,19 @@ export class SqliteJournalStore implements JournalStore {
           throw new Error("The manual execution submission has an invalid state.");
         }
         submissionState = state;
+        linkedExecutionId = requireNullableText(submission, "execution_id");
+        if (state === "committed" && linkedExecutionId === null) {
+          throw new JournalManualExecutionError({
+            code: "execution_changed",
+            message: "The committed manual submission lost its execution link.",
+          });
+        }
+        if (state === "pending" && linkedExecutionId !== null) {
+          throw new JournalManualExecutionError({
+            code: "execution_changed",
+            message: "The pending manual submission has an unexpected execution link.",
+          });
+        }
       }
       const stableSourceKey = `manual:v1:${verified.submissionId}`;
       const identityHash = sha256Hex(canonicalJson({
@@ -1401,55 +1424,119 @@ export class SqliteJournalStore implements JournalStore {
         sourceKind: "manual",
         stableSourceKey,
       }));
-      const payloadHash = sha256Hex(canonicalJson({
-        accountId,
-        instrumentId,
-        symbol: verified.symbol,
-        assetClass: verified.assetClass,
-        side: verified.side,
-        positionEffect: verified.positionEffect,
-        quantity: verified.quantity,
-        price: verified.price,
-        fee: verified.fee,
-        currency: verified.defaultCurrency,
-        occurredAtUs: verified.occurredAtUs,
-      }));
-      const existing = await this.database.query<SqlRow>(
-        `SELECT execution.id AS execution_id, version.is_void,
-                source.source_payload_sha256
-           FROM executions AS execution
-           JOIN execution_heads AS head ON head.execution_id = execution.id
-           JOIN execution_versions AS version ON version.id = head.execution_version_id
-           JOIN execution_sources AS source
-             ON source.execution_version_id = version.id
-            AND source.source_kind = 'manual'
-          WHERE execution.workspace_id = ? AND execution.identity_sha256 = ?
-          LIMIT 1`,
+      const identityRows = await this.database.query<SqlRow>(
+        `SELECT id FROM executions
+          WHERE workspace_id = ? AND identity_sha256 = ?`,
         [WORKSPACE_ID, identityHash],
       );
-      if (existing[0] !== undefined) {
-        const executionId = requireText(existing[0], "execution_id");
-        if (requireText(existing[0], "source_payload_sha256") !== payloadHash) {
+      if (identityRows.length > 1) {
+        throw new JournalManualExecutionError({
+          code: "execution_changed",
+          message: "The manual submission identity is not unique.",
+        });
+      }
+      const identity = identityRows[0];
+      const identityExecutionId = identity === undefined ? null : requireText(identity, "id");
+      const globalSourceRows = await this.loadGlobalManualSourceRows(stableSourceKey);
+
+      if (submissionState === "committed") {
+        if (linkedExecutionId === null || identityExecutionId !== linkedExecutionId) {
           throw new JournalManualExecutionError({
             code: "execution_changed",
-            message: "This manual submission was already saved with different execution values.",
+            message: "This manual submission no longer matches its committed execution facts.",
           });
         }
-        if (requireSafeInteger(existing[0], "is_void") !== 0) {
+        const soleOwner = globalSourceRows.length === 1 ? globalSourceRows[0] : undefined;
+        if (
+          soleOwner === undefined
+          || requireText(soleOwner, "source_kind") !== "manual"
+          || requireText(soleOwner, "execution_id") !== linkedExecutionId
+        ) {
           throw new JournalManualExecutionError({
             code: "execution_changed",
-            message: "This manual submission was superseded and cannot be replayed.",
+            message: "This manual submission no longer matches its committed execution facts.",
           });
         }
-        if (submissionState === "pending") {
-          await this.database.run(
-            `UPDATE manual_execution_submissions
-                SET state = 'committed', execution_id = ?, committed_at_ms = ?
-              WHERE submission_id = ? AND workspace_id = ? AND state = 'pending'`,
-            [executionId, nowMs, verified.submissionId, WORKSPACE_ID],
-          );
+        if (!(await this.proveManualExecutionFacts(verified, linkedExecutionId))) {
+          throw new JournalManualExecutionError({
+            code: "execution_changed",
+            message: "This manual submission no longer matches its committed execution facts.",
+          });
         }
-        return { outcome: "duplicate" as const, executionId };
+        return { outcome: "duplicate" as const, executionId: linkedExecutionId };
+      }
+      if (submissionState === null && (identityExecutionId !== null || globalSourceRows.length > 0)) {
+        // An identity- or source-owned execution without its durable exact
+        // command can never be backfilled from the retrying caller.
+        throw new ManualExecutionExactEvidenceUnavailableError();
+      }
+      if (submissionState === "pending" && identityExecutionId !== null) {
+        const soleOwner = globalSourceRows.length === 1 ? globalSourceRows[0] : undefined;
+        if (
+          soleOwner === undefined
+          || requireText(soleOwner, "source_kind") !== "manual"
+          || requireText(soleOwner, "execution_id") !== identityExecutionId
+        ) {
+          throw new JournalManualExecutionError({
+            code: "execution_changed",
+            message: "This manual submission no longer matches its committed execution facts.",
+          });
+        }
+        if (!(await this.proveManualExecutionFacts(verified, identityExecutionId))) {
+          throw new JournalManualExecutionError({
+            code: "execution_changed",
+            message: "This manual submission no longer matches its committed execution facts.",
+          });
+        }
+        await this.commitPendingManualSubmission(verified, identityExecutionId, nowMs);
+        return { outcome: "duplicate" as const, executionId: identityExecutionId };
+      }
+      if (submissionState === "pending" && globalSourceRows.length > 0) {
+        // The exact stable key is already owned elsewhere; creating would
+        // manufacture a second fill under one identity.
+        throw new JournalManualExecutionError({
+          code: "execution_changed",
+          message: "This manual submission no longer matches its committed execution facts.",
+        });
+      }
+
+      // Genuinely new execution: an absent submission and identity, or a
+      // durable pending exact command whose execution never committed.
+      await this.ensureWorkspace(
+        verified,
+        verified.defaultCurrency,
+        verified.minorUnit,
+        nowMs,
+        "manual",
+      );
+      const accountId = await this.ensureAccount(
+        verified.accountName,
+        verified.defaultCurrency,
+        nowMs,
+        "manual",
+      );
+      const instrumentId = await this.ensureInstrument(
+        verified.symbol,
+        verified.defaultCurrency,
+        verified.assetClass,
+        nowMs,
+        "manual",
+      );
+      const payloadHash = manualExecutionSourcePayloadHash(verified, accountId, instrumentId);
+      if (submission === undefined) {
+        await this.database.run(
+          `INSERT INTO manual_execution_submissions (
+            submission_id, workspace_id, revision_sha256, command_json,
+            state, created_at_ms
+          ) VALUES (?, ?, ?, ?, 'pending', ?)`,
+          [
+            verified.submissionId,
+            WORKSPACE_ID,
+            verified.revision,
+            commandJson,
+            nowMs,
+          ],
+        );
       }
 
       const executionId = this.runtime.newId("execution");
@@ -1528,22 +1615,310 @@ export class SqliteJournalStore implements JournalStore {
       );
 
       const loaded = await this.loadActiveExecutions();
-      const projection = normalizeTrades(loaded.executions);
+      // A normalization rejection is a deterministic property of the exact
+      // command and ledger, never a retryable transport failure.
+      let projection: TradeNormalizationResult;
+      try {
+        projection = normalizeTrades(loaded.executions);
+      } catch (error) {
+        throw new JournalManualExecutionError({
+          code: "execution_changed",
+          message: error instanceof Error ? error.message : "The manual execution is invalid.",
+        });
+      }
       await this.persistProjection(
         projection,
         loaded.versionIdByExecutionId,
         "edit",
         nowMs,
       );
-      await this.database.run(
-        `UPDATE manual_execution_submissions
-            SET state = 'committed', execution_id = ?, committed_at_ms = ?
-          WHERE submission_id = ? AND workspace_id = ? AND state = 'pending'`,
-        [executionId, nowMs, verified.submissionId, WORKSPACE_ID],
-      );
+      await this.commitPendingManualSubmission(verified, executionId, nowMs);
       return { outcome: "committed" as const, executionId };
     });
     return { ...transactionResult, ledger: await this.loadWithinConnection() };
+  }
+
+  async loadManualExecutionCommitEvidence(
+    command: PreparedManualExecution,
+  ): Promise<ManualExecutionCommitEvidence | null> {
+    return this.withRegularStoreOperation(
+      () => this.loadManualExecutionCommitEvidenceWithinStoreOperation(command),
+    );
+  }
+
+  private async loadManualExecutionCommitEvidenceWithinStoreOperation(
+    command: PreparedManualExecution,
+  ): Promise<ManualExecutionCommitEvidence | null> {
+    this.assertOpen();
+    await this.verifySchema();
+    const verified = verifyPreparedManualExecution(command);
+    // Every proof read and the returned ledger share one snapshot. If another
+    // store already holds a transaction on this connection, this fails safely
+    // instead of reading uncommitted proof.
+    return this.database.transaction(async () => {
+      const submissionRows = await this.database.query<SqlRow>(
+        `SELECT revision_sha256, command_json, state, execution_id
+           FROM manual_execution_submissions
+          WHERE submission_id = ? AND workspace_id = ?
+          LIMIT 1`,
+        [verified.submissionId, WORKSPACE_ID],
+      );
+      const submission = submissionRows[0];
+      if (submission === undefined) return null;
+      if (
+        requireText(submission, "revision_sha256") !== verified.revision
+        || requireText(submission, "command_json") !== canonicalJson(verified)
+      ) {
+        throw new JournalManualExecutionError({
+          code: "submission_changed",
+          message: "This manual submission was already staged with different reviewed values.",
+        });
+      }
+      const state = requireText(submission, "state");
+      if (state !== "pending" && state !== "committed") {
+        throw new Error("The manual execution submission has an invalid state.");
+      }
+      // Validate the link before any pending return: a malformed selected
+      // column is a generic bridge failure, never silent proof state.
+      const executionId = requireNullableText(submission, "execution_id");
+      if (state !== "committed") return null;
+      if (executionId === null) return null;
+      // Stored hashes are claims, not facts: every current workspace, account,
+      // instrument, execution, and manual source value must equal the verified
+      // frozen command before it becomes exact evidence.
+      if (!(await this.proveManualExecutionFacts(verified, executionId))) return null;
+      return { executionId, ledger: await this.loadWithinConnection() };
+    });
+  }
+
+  /**
+   * Every execution_sources row carrying the exact stable key, across all
+   * executions, versions, workspaces, and source kinds. Manual submission IDs
+   * are globally primary-keyed, so no import row or second execution can
+   * benignly own the same key.
+   */
+  private async loadGlobalManualSourceRows(
+    stableSourceKey: string,
+  ): Promise<readonly SqlRow[]> {
+    return this.database.query<SqlRow>(
+      `SELECT source.id AS source_id, source.source_kind,
+              source.stable_source_key, source.source_payload_sha256,
+              source.workspace_id, source.import_batch_id,
+              source.import_source_row_id,
+              version.execution_id, version.id AS execution_version_id
+         FROM execution_sources AS source
+         JOIN execution_versions AS version ON version.id = source.execution_version_id
+        WHERE source.stable_source_key = ?
+        ORDER BY version.execution_id, version.id, source.id`,
+      [stableSourceKey],
+    );
+  }
+
+  /**
+   * Transaction-local exact proof that the current execution facts and fees
+   * owned by `manual:v1:<submissionId>` still equal the verified frozen
+   * command. Shared by the commit duplicate branch and the read-only evidence
+   * operation so retry success can never bypass reconciliation.
+   */
+  private async proveManualExecutionFacts(
+    verified: PreparedManualExecution,
+    executionId: string,
+  ): Promise<boolean> {
+    const identityHash = sha256Hex(canonicalJson({
+      workspaceId: WORKSPACE_ID,
+      sourceKind: "manual",
+      stableSourceKey: `manual:v1:${verified.submissionId}`,
+    }));
+    const ownedRows = await this.database.query<SqlRow>(
+      `SELECT execution.id AS execution_id, execution.account_id,
+              execution.instrument_id,
+              version.id AS execution_version_id, version.is_void,
+              version.side, version.position_effect,
+              version.quantity_text, version.price_text, version.quote_currency_code,
+              CAST(version.executed_at_us AS TEXT) AS executed_at_us_text,
+              source.stable_source_key, source.source_payload_sha256,
+              instrument.symbol, instrument.asset_class,
+              instrument.quote_currency_code AS instrument_quote_currency_code,
+              instrument.multiplier_text,
+              instrument.expires_on, instrument.strike_price_text,
+              instrument.option_right,
+              account.name AS account_name, account.base_currency_code,
+              account.archived_at_ms AS account_archived_at_ms,
+              workspace.default_currency_code, workspace.time_zone_id,
+              workspace.archived_at_ms AS workspace_archived_at_ms,
+              currency.minor_unit_exponent AS workspace_minor_unit_exponent
+         FROM executions AS execution
+         JOIN execution_heads AS head ON head.execution_id = execution.id
+         JOIN execution_versions AS version ON version.id = head.execution_version_id
+         JOIN execution_sources AS source
+           ON source.execution_version_id = version.id
+          AND source.source_kind = 'manual'
+         JOIN instruments AS instrument ON instrument.id = execution.instrument_id
+         JOIN accounts AS account ON account.id = execution.account_id
+         JOIN workspaces AS workspace ON workspace.id = execution.workspace_id
+         JOIN currencies AS currency ON currency.code = workspace.default_currency_code
+        WHERE execution.workspace_id = ? AND execution.identity_sha256 = ?`,
+      [WORKSPACE_ID, identityHash],
+    );
+    if (ownedRows.length !== 1) return false;
+    const owned = ownedRows[0];
+    if (owned === undefined || !this.matchesManualExecutionFacts(verified, executionId, owned)) {
+      return false;
+    }
+    const expectedVersionId = requireText(owned, "execution_version_id");
+
+    // Global source ownership: exactly one row carries the stable key, and it
+    // is the expected manual source on this execution's current version.
+    const stableSourceKey = `manual:v1:${verified.submissionId}`;
+    const globalRows = await this.loadGlobalManualSourceRows(stableSourceKey);
+    if (globalRows.length !== 1) return false;
+    const globalRow = globalRows[0];
+    if (
+      globalRow === undefined
+      || requireText(globalRow, "source_kind") !== "manual"
+      || requireText(globalRow, "workspace_id") !== WORKSPACE_ID
+      || requireText(globalRow, "execution_id") !== executionId
+      || requireText(globalRow, "execution_version_id") !== expectedVersionId
+      || requireText(globalRow, "source_payload_sha256") !== (
+        manualExecutionSourcePayloadHash(
+          verified,
+          requireText(owned, "account_id"),
+          requireText(owned, "instrument_id"),
+        )
+      )
+      || !isNullableTextNull(globalRow, "import_batch_id")
+      || !isNullableTextNull(globalRow, "import_source_row_id")
+    ) {
+      return false;
+    }
+
+    // Under the no-manual-edit contract the execution has exactly one version
+    // and exactly one source row — the global row proven above.
+    const versionRows = await this.database.query<SqlRow>(
+      `SELECT id, version_number, external_order_id, external_execution_id,
+              edit_reason
+         FROM execution_versions
+        WHERE execution_id = ? AND workspace_id = ?`,
+      [executionId, WORKSPACE_ID],
+    );
+    if (versionRows.length !== 1) return false;
+    const versionRow = versionRows[0];
+    if (
+      versionRow === undefined
+      || requireText(versionRow, "id") !== expectedVersionId
+      || requireSafeInteger(versionRow, "version_number") !== 1
+      || !isNullableTextNull(versionRow, "external_order_id")
+      || !isNullableTextNull(versionRow, "external_execution_id")
+      || !isNullableTextNull(versionRow, "edit_reason")
+    ) {
+      return false;
+    }
+    const sourceRows = await this.database.query<SqlRow>(
+      `SELECT source.id AS source_id
+         FROM execution_sources AS source
+         JOIN execution_versions AS version ON version.id = source.execution_version_id
+        WHERE version.execution_id = ? AND version.workspace_id = ?`,
+      [executionId, WORKSPACE_ID],
+    );
+    if (
+      sourceRows.length !== 1
+      || requireText(sourceRows[0] as SqlRow, "source_id") !== requireText(globalRow, "source_id")
+    ) {
+      return false;
+    }
+
+    // Manual facts never belong to CSV receipt ownership.
+    const occurrenceRows = await this.database.query<SqlRow>(
+      `SELECT 1 AS occurrence_present
+         FROM import_execution_occurrences
+        WHERE execution_id = ? AND workspace_id = ?
+        LIMIT 1`,
+      [executionId, WORKSPACE_ID],
+    );
+    if (occurrenceRows.length !== 0) return false;
+
+    const feeRows = await this.database.query<SqlRow>(
+      `SELECT fee.component_ordinal, fee.category, fee.currency_code,
+              CAST(fee.cost_minor AS TEXT) AS cost_minor_text,
+              currency.minor_unit_exponent
+         FROM execution_fee_components AS fee
+         JOIN currencies AS currency ON currency.code = fee.currency_code
+        WHERE fee.execution_version_id = ? AND fee.workspace_id = ?
+        ORDER BY fee.component_ordinal`,
+      [expectedVersionId, WORKSPACE_ID],
+    );
+    return this.matchesManualExecutionFees(verified, feeRows);
+  }
+
+  private async commitPendingManualSubmission(
+    verified: PreparedManualExecution,
+    executionId: string,
+    nowMs: number,
+  ): Promise<void> {
+    const result = await this.database.run(
+      `UPDATE manual_execution_submissions
+          SET state = 'committed', execution_id = ?, committed_at_ms = ?
+        WHERE submission_id = ? AND workspace_id = ? AND state = 'pending'`,
+      [executionId, nowMs, verified.submissionId, WORKSPACE_ID],
+    );
+    if (result.changes !== 1) {
+      throw new JournalManualExecutionError({
+        code: "execution_changed",
+        message: "The manual submission state transition was not exact.",
+      });
+    }
+  }
+
+  private matchesManualExecutionFacts(
+    verified: PreparedManualExecution,
+    executionId: string,
+    owned: SqlRow,
+  ): boolean {
+    const accountId = requireText(owned, "account_id");
+    const instrumentId = requireText(owned, "instrument_id");
+    return requireText(owned, "execution_id") === executionId
+      && requireSafeInteger(owned, "is_void") === 0
+      && requireText(owned, "stable_source_key") === `manual:v1:${verified.submissionId}`
+      && requireText(owned, "source_payload_sha256") === manualExecutionSourcePayloadHash(
+        verified,
+        accountId,
+        instrumentId,
+      )
+      && requireText(owned, "default_currency_code") === verified.defaultCurrency
+      && requireText(owned, "time_zone_id") === verified.timeZone
+      && requireSafeInteger(owned, "workspace_minor_unit_exponent") === verified.minorUnit
+      && isNullableIntegerNull(owned, "workspace_archived_at_ms")
+      && isNullableIntegerNull(owned, "account_archived_at_ms")
+      && requireText(owned, "account_name") === verified.accountName
+      && requireText(owned, "base_currency_code") === verified.defaultCurrency
+      && requireText(owned, "symbol") === verified.symbol
+      && requireText(owned, "asset_class") === verified.assetClass
+      && requireText(owned, "instrument_quote_currency_code") === verified.defaultCurrency
+      && requireText(owned, "multiplier_text") === "1"
+      && isNullableTextNull(owned, "expires_on")
+      && isNullableTextNull(owned, "strike_price_text")
+      && isNullableTextNull(owned, "option_right")
+      && requireText(owned, "side") === verified.side.toLocaleLowerCase("en-US")
+      && requireText(owned, "position_effect") === verified.positionEffect.toLocaleLowerCase("en-US")
+      && requireText(owned, "quantity_text") === verified.quantity
+      && requireText(owned, "price_text") === verified.price
+      && requireText(owned, "quote_currency_code") === verified.defaultCurrency
+      && requireText(owned, "executed_at_us_text") === verified.occurredAtUs;
+  }
+
+  private matchesManualExecutionFees(
+    verified: PreparedManualExecution,
+    feeRows: readonly SqlRow[],
+  ): boolean {
+    if (verified.feeMinor === "0") return feeRows.length === 0;
+    const fee = feeRows[0];
+    return feeRows.length === 1
+      && fee !== undefined
+      && requireSafeInteger(fee, "component_ordinal") === 0
+      && requireText(fee, "category") === "commission"
+      && requireText(fee, "currency_code") === verified.defaultCurrency
+      && requireText(fee, "cost_minor_text") === verified.feeMinor
+      && requireSafeInteger(fee, "minor_unit_exponent") === verified.minorUnit;
   }
 
   async commitTradeReviews(command: PreparedTradeReviewBatch): Promise<TradeReviewCommitResult> {
@@ -2585,8 +2960,27 @@ export class SqliteJournalStore implements JournalStore {
        VALUES (?, ?, ?) ON CONFLICT(code) DO NOTHING`,
       [currency, minorUnit, currency],
     );
+    const currencyRows = await this.database.query<SqlRow>(
+      "SELECT minor_unit_exponent FROM currencies WHERE code = ?",
+      [currency],
+    );
+    if (
+      currencyRows.length !== 1
+      || requireSafeInteger(currencyRows[0] as SqlRow, "minor_unit_exponent") !== minorUnit
+    ) {
+      if (source === "manual") {
+        throw new JournalManualExecutionError({
+          code: "submission_changed",
+          message: "This execution conflicts with the ledger's currency metadata.",
+        });
+      }
+      throw new JournalImportError({
+        code: "preview_changed",
+        message: "This import conflicts with the ledger's currency metadata.",
+      });
+    }
     const rows = await this.database.query<SqlRow>(
-      "SELECT default_currency_code, time_zone_id FROM workspaces WHERE id = ?",
+      "SELECT default_currency_code, time_zone_id, archived_at_ms FROM workspaces WHERE id = ?",
       [WORKSPACE_ID],
     );
     if (rows[0] === undefined) {
@@ -2597,6 +2991,12 @@ export class SqliteJournalStore implements JournalStore {
         [WORKSPACE_ID, currency, command.timeZone, nowMs, nowMs],
       );
       return;
+    }
+    if (source === "manual" && !isNullableIntegerNull(rows[0], "archived_at_ms")) {
+      throw new JournalManualExecutionError({
+        code: "submission_changed",
+        message: "This execution cannot use the journal's archived workspace.",
+      });
     }
     if (
       requireText(rows[0], "default_currency_code") !== currency
@@ -2615,14 +3015,39 @@ export class SqliteJournalStore implements JournalStore {
     }
   }
 
-  private async ensureAccount(name: string, currency: string, nowMs: number): Promise<string> {
+  private async ensureAccount(
+    name: string,
+    currency: string,
+    nowMs: number,
+    source: "import" | "manual" = "import",
+  ): Promise<string> {
     const rows = await this.database.query<SqlRow>(
-      "SELECT id, base_currency_code FROM accounts WHERE workspace_id = ? AND name = ? LIMIT 1",
+      "SELECT id, base_currency_code, archived_at_ms FROM accounts WHERE workspace_id = ? AND name = ?",
       [WORKSPACE_ID, name],
     );
+    if (rows.length > 1) throw new Error("The journal account identity is not unique.");
+    if (
+      source === "manual"
+      && rows[0] !== undefined
+      && !isNullableIntegerNull(rows[0], "archived_at_ms")
+    ) {
+      throw new JournalManualExecutionError({
+        code: "submission_changed",
+        message: "The selected account is archived in this journal.",
+      });
+    }
     if (rows[0] !== undefined) {
       if (requireText(rows[0], "base_currency_code") !== currency) {
-        throw new Error("Existing account currency does not match the import.");
+        if (source === "manual") {
+          throw new JournalManualExecutionError({
+            code: "submission_changed",
+            message: "The selected account uses a different journal currency.",
+          });
+        }
+        throw new JournalImportError({
+          code: "preview_changed",
+          message: "Existing account currency does not match the import.",
+        });
       }
       return requireText(rows[0], "id");
     }
@@ -2641,22 +3066,50 @@ export class SqliteJournalStore implements JournalStore {
     currency: string,
     assetClass: "stock" | "etf",
     nowMs: number,
+    source: "import" | "manual" = "import",
   ): Promise<string> {
+    // Canonical stock/ETF identity carries no derivative metadata; a structurally
+    // allowed noncanonical row never shadows or conflicts with it.
     const rows = await this.database.query<SqlRow>(
       `SELECT id, quote_currency_code, multiplier_text
          FROM instruments
         WHERE workspace_id = ? AND symbol = ? AND asset_class = ?
-        LIMIT 1`,
+          AND expires_on IS NULL AND strike_price_text IS NULL AND option_right IS NULL`,
       [WORKSPACE_ID, symbol, assetClass],
     );
+    if (rows.length > 1) {
+      throw new Error(`Instrument ${symbol} ledger identity is not unique.`);
+    }
     if (rows[0] !== undefined) {
       if (
         requireText(rows[0], "quote_currency_code") !== currency
         || requireText(rows[0], "multiplier_text") !== "1"
       ) {
-        throw new Error(`Instrument ${symbol} conflicts with its existing ledger metadata.`);
+        const message = `Instrument ${symbol} conflicts with its existing ledger metadata.`;
+        if (source === "manual") {
+          throw new JournalManualExecutionError({ code: "submission_changed", message });
+        }
+        throw new JournalImportError({ code: "preview_changed", message });
       }
       return requireText(rows[0], "id");
+    }
+    if (source === "manual") {
+      // The uniqueness slot uses COALESCE(expires_on, ''): a schema-valid
+      // empty-string expiry occupies the canonical slot and would make the
+      // NULL insert fail. Surface that as one deterministic typed conflict.
+      const collisionRows = await this.database.query<SqlRow>(
+        `SELECT id, expires_on, strike_price_text, option_right
+           FROM instruments
+          WHERE workspace_id = ? AND symbol = ? AND asset_class = ?
+            AND COALESCE(expires_on, '') = ''`,
+        [WORKSPACE_ID, symbol, assetClass],
+      );
+      if (collisionRows.length > 0) {
+        throw new JournalManualExecutionError({
+          code: "submission_changed",
+          message: `Instrument ${symbol} conflicts with its existing ledger metadata.`,
+        });
+      }
     }
     const id = this.runtime.newId("instrument");
     await this.database.run(

@@ -800,3 +800,92 @@ test("manual entry binds an explicit fold offset to the selected IANA zone", asy
     "does not match America/New_York",
   );
 });
+
+test("an unconfirmed manual save locks fresh capture until the exact command resolves", async ({ page }) => {
+  await startEmptyJournal(page);
+  await page.getByRole("button", { name: "Enter execution" }).click();
+  await page.locator("#manual-account").fill("Primary brokerage");
+  await page.locator("#manual-time-zone").fill("UTC");
+  await reviewManualExecution(page, {
+    side: "Buy",
+    effect: "Open",
+    quantity: "1",
+    price: "100",
+    executedAt: "2026-07-09T14:30",
+  });
+
+  const privateDetail = "/private/journals/kevin.db injected manual transport failure";
+  await page.evaluate((detail) => {
+    const root = document.documentElement;
+    root.dataset.failManualCommit = "1";
+    const mapDescriptor = Object.getOwnPropertyDescriptor(Map.prototype, "get");
+    const originalMapGet = mapDescriptor?.value as (
+      (this: Map<unknown, unknown>, key: unknown) => unknown
+    ) | undefined;
+    if (mapDescriptor === undefined || originalMapGet === undefined) {
+      throw new Error("Map.prototype.get is not instrumentable.");
+    }
+    Object.defineProperty(Map.prototype, "get", {
+      ...mapDescriptor,
+      value(this: Map<unknown, unknown>, key: unknown) {
+        if (
+          root.dataset.failManualCommit === "1"
+          && typeof key === "string"
+          && key.startsWith("manual:v1:")
+          && (new Error().stack ?? "").includes("commitManualExecution")
+        ) {
+          throw new Error(detail);
+        }
+        return originalMapGet.call(this, key);
+      },
+    });
+  }, privateDetail);
+
+  await page.getByRole("button", { name: "Save execution" }).click();
+  const saveError = page.locator("#manual-save-error");
+  await expect(saveError).toContainText("could not confirm whether this execution was saved");
+  await expect(saveError).toContainText("do not re-enter it");
+  await expect(saveError).not.toContainText(privateDetail);
+  await expect(saveError).toBeFocused();
+
+  const lockedState = await page.getByRole("button", { name: "Check save status" })
+    .evaluate((element) => {
+      const backdrop = document.querySelector<HTMLElement>("#manual-entry");
+      const sheet = document.querySelector<HTMLElement>(".manual-entry-sheet");
+      backdrop?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      sheet?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return {
+        connected: backdrop?.isConnected ?? false,
+        closeDisabled: Array.from(
+          document.querySelectorAll<HTMLButtonElement>("[data-manual-close]"),
+        ).every((candidate) => candidate.disabled),
+        backDisabled: document.querySelector<HTMLButtonElement>("#manual-review-back")
+          ?.disabled ?? null,
+        triggerDisabled: document.querySelector<HTMLButtonElement>("[data-manual-execution]")
+          ?.disabled ?? null,
+        inert: document.querySelector("#screen")?.hasAttribute("inert") ?? null,
+        saveText: (element as HTMLButtonElement).textContent,
+      };
+    });
+  expect(lockedState).toEqual({
+    connected: true,
+    closeDisabled: true,
+    backDisabled: true,
+    triggerDisabled: true,
+    inert: true,
+    saveText: "Check save status",
+  });
+
+  await page.evaluate(() => {
+    document.documentElement.dataset.failManualCommit = "0";
+  });
+  await page.getByRole("button", { name: "Check save status" }).click();
+  await expect(page.getByRole("heading", { name: "Trades", exact: true })).toBeVisible();
+  await expect(page.locator("#route-announcer")).toContainText(
+    "Buy execution for AAPL saved on device.",
+  );
+  await expect(page.locator("#manual-capture-review-title")).toBeFocused();
+  await expect(page.locator("[data-manual-capture-review-continuation]")).toContainText(
+    "This exact execution links to 1 current trade in Primary brokerage.",
+  );
+});

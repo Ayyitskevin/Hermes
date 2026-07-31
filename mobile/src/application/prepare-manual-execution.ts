@@ -1,6 +1,9 @@
 import { sha256Hex } from "../adapters/sqlite/schema/checksum";
 import {
   type ExecutionInput,
+  type ManualAssetClass,
+  type ManualExecutionSide,
+  type ManualPositionEffect,
   type ValidatedExecutionInput,
   validateExecutionInput,
 } from "../core/execution-input";
@@ -18,6 +21,53 @@ export interface PreparedManualExecution extends ValidatedExecutionInput {
 }
 
 export type ManualExecutionRevisionInput = Omit<PreparedManualExecution, "revision">;
+
+/**
+ * The immutable manual execution-source payload, in the exact field order both
+ * store adapters hash. Commit, restore semantics, and recovery evidence all
+ * derive the payload hash from this single definition so they cannot drift.
+ */
+export interface ManualExecutionSourcePayload {
+  readonly accountId: string;
+  readonly instrumentId: string;
+  readonly symbol: string;
+  readonly assetClass: ManualAssetClass;
+  readonly side: ManualExecutionSide;
+  readonly positionEffect: ManualPositionEffect;
+  readonly quantity: string;
+  readonly price: string;
+  readonly fee: string;
+  readonly currency: string;
+  readonly occurredAtUs: string;
+}
+
+export function manualExecutionSourcePayload(
+  command: PreparedManualExecution,
+  accountId: string,
+  instrumentId: string,
+): ManualExecutionSourcePayload {
+  return {
+    accountId,
+    instrumentId,
+    symbol: command.symbol,
+    assetClass: command.assetClass,
+    side: command.side,
+    positionEffect: command.positionEffect,
+    quantity: command.quantity,
+    price: command.price,
+    fee: command.fee,
+    currency: command.defaultCurrency,
+    occurredAtUs: command.occurredAtUs,
+  };
+}
+
+export function manualExecutionSourcePayloadHash(
+  command: PreparedManualExecution,
+  accountId: string,
+  instrumentId: string,
+): string {
+  return sha256Hex(JSON.stringify(manualExecutionSourcePayload(command, accountId, instrumentId)));
+}
 
 function validatedSubmissionId(value: string): string {
   if (!/^[a-f0-9]{64}$/.test(value)) {

@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import { SessionJournalStore } from "../adapters/session-journal-store";
-import { parseJournalArchive } from "./journal-archive";
+import {
+  sessionJournalLedgerFromPayload,
+  sessionJournalReportSha256,
+  sessionJournalStateSha256,
+  sessionJournalSummary,
+  type SessionJournalPayload,
+  type SessionJournalPayloadV3,
+} from "../adapters/session-journal-restore";
+import {
+  createJournalExportArtifact,
+  type JournalArchiveJson,
+  parseJournalArchive,
+} from "./journal-archive";
 import type {
   DailyJournalCommitResult,
   JournalPlaybookDefinitionRecord,
@@ -13,6 +25,7 @@ import type {
 } from "./journal-store";
 import {
   JournalDailyEntryError,
+  JournalManualExecutionError,
   JournalRestoreError,
   JournalTradeReviewError,
 } from "./journal-store";
@@ -28,6 +41,7 @@ import type { PreparedDailyJournalEntry } from "./prepare-daily-journal";
 import { prepareDailyJournalEntry } from "./prepare-daily-journal";
 import type { PreparedJournalRestore } from "./journal-restore";
 import {
+  type ManualExecutionInput,
   type PreparedManualExecution,
   prepareManualExecution,
 } from "./prepare-manual-execution";
@@ -300,6 +314,34 @@ describe("JournalApplication playbook definition workflow", () => {
 });
 
 describe("JournalApplication manual recovery", () => {
+  const manualRecoveryInput = (
+    overrides: Partial<ManualExecutionInput> = {},
+  ): ManualExecutionInput => ({
+    submissionId: "a".repeat(64),
+    accountName: "Primary brokerage",
+    timeZone: "UTC",
+    defaultCurrency: "USD",
+    symbol: "AAPL",
+    assetClass: "stock",
+    side: "BUY",
+    positionEffect: "OPEN",
+    quantity: "1",
+    price: "100",
+    fee: "0",
+    executedAt: "2026-07-12T14:30:00",
+    ...overrides,
+  });
+
+  class CountingManualStore extends SessionJournalStore {
+    commitCalls = 0;
+    override async commitManualExecution(
+      command: PreparedManualExecution,
+    ): Promise<ManualExecutionCommitResult> {
+      this.commitCalls += 1;
+      return super.commitManualExecution(command);
+    }
+  }
+
   it("reads a committed execution before acknowledging a lost save response", async () => {
     const store = new SessionJournalStore();
     const application = new JournalApplication(store, "browser-session");
@@ -378,7 +420,7 @@ describe("JournalApplication manual recovery", () => {
         throw new Error("Native bridge is unavailable.");
       }
 
-      override async loadUnacknowledgedManualExecutions(): Promise<never> {
+      override async loadManualExecutionCommitEvidence(): Promise<never> {
         throw new Error("Native bridge is unavailable.");
       }
     }
@@ -402,6 +444,142 @@ describe("JournalApplication manual recovery", () => {
       await expect(application.commitManualSafely(command))
         .rejects.toBeInstanceOf(ManualExecutionCommitStatusUncertainError);
     } finally {
+      await application.close();
+    }
+  });
+
+  it("retries the same frozen command once after an unknown pre-commit failure", async () => {
+    class PreCommitFlakyStore extends SessionJournalStore {
+      commitCalls = 0;
+      override async commitManualExecution(
+        command: PreparedManualExecution,
+      ): Promise<ManualExecutionCommitResult> {
+        this.commitCalls += 1;
+        if (this.commitCalls === 1) throw new Error("Native bridge is unavailable.");
+        return super.commitManualExecution(command);
+      }
+    }
+    const store = new PreCommitFlakyStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const command = prepareManualExecution(manualRecoveryInput());
+      const committed = await application.commitManualSafely(command);
+      expect(committed.outcome).toBe("committed");
+      expect(store.commitCalls).toBe(2);
+      expect((await store.load()).executions).toHaveLength(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("rejects every changed canonical field after exactly one store call without touching the ledger", async () => {
+    const baseInput = manualRecoveryInput();
+    const original = prepareManualExecution(baseInput);
+    const mutations: ReadonlyArray<readonly [string, () => PreparedManualExecution]> = [
+      ["submissionId", () => ({ ...original, submissionId: "b".repeat(64) })],
+      ["accountName", () => prepareManualExecution({
+        ...baseInput,
+        accountName: "Secondary brokerage",
+      })],
+      ["timeZone", () => prepareManualExecution({ ...baseInput, timeZone: "America/New_York" })],
+      ["defaultCurrency", () => prepareManualExecution({ ...baseInput, defaultCurrency: "EUR" })],
+      ["symbol", () => prepareManualExecution({ ...baseInput, symbol: "MSFT" })],
+      ["assetClass", () => prepareManualExecution({ ...baseInput, assetClass: "etf" })],
+      ["side", () => prepareManualExecution({ ...baseInput, side: "SELL" })],
+      ["positionEffect", () => prepareManualExecution({ ...baseInput, positionEffect: "CLOSE" })],
+      ["quantity", () => prepareManualExecution({ ...baseInput, quantity: "2" })],
+      ["price", () => prepareManualExecution({ ...baseInput, price: "101" })],
+      ["fee", () => prepareManualExecution({ ...baseInput, fee: "1" })],
+      ["feeMinor", () => ({ ...original, feeMinor: "999" })],
+      ["minorUnit", () => ({ ...original, minorUnit: 0 })],
+      ["enteredAt", () => ({ ...original, enteredAt: "2026-07-12T14:31:00" })],
+      ["executedAt", () => prepareManualExecution({
+        ...baseInput,
+        executedAt: "2026-07-12T15:30:00",
+      })],
+      ["occurredAtUs", () => ({ ...original, occurredAtUs: "1" })],
+    ];
+    for (const [field, mutate] of mutations) {
+      const store = new CountingManualStore();
+      const application = new JournalApplication(store, "browser-session");
+      try {
+        await application.commitManual(original);
+        const ledgerBefore = JSON.stringify(await store.load());
+        store.commitCalls = 0;
+        await expect(application.commitManualSafely(mutate()), field)
+          .rejects.toBeInstanceOf(JournalManualExecutionError);
+        expect(store.commitCalls, field).toBe(1);
+        expect(JSON.stringify(await store.load()), field).toBe(ledgerBefore);
+      } finally {
+        await application.close();
+      }
+    }
+  });
+
+  it("returns typed uncertain status for legacy revision-free evidence instead of false success", async () => {
+    const command = prepareManualExecution(manualRecoveryInput());
+    const source = new SessionJournalStore();
+    class LegacyTrackingStore extends SessionJournalStore {
+      commitCalls = 0;
+      override async commitManualExecution(
+        command: PreparedManualExecution,
+      ): Promise<ManualExecutionCommitResult> {
+        this.commitCalls += 1;
+        return super.commitManualExecution(command);
+      }
+    }
+    const store = new LegacyTrackingStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      await source.commitManualExecution(command);
+      const artifact = await source.exportUserData();
+      const v4Payload = structuredClone(
+        artifact.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const { rollbackReasons: _rollbackReasons, ...legacyBase } = v4Payload;
+      const v3Payload: SessionJournalPayloadV3 = {
+        ...legacyBase,
+        stateVersion: 3,
+        manualSubmissions: v4Payload.manualSubmissions.map(([submissionId, submission]) => {
+          const { revision: _revision, command: _command, ...legacySubmission } = submission;
+          return [submissionId, legacySubmission] as const;
+        }),
+      };
+      const v3Ledger = sessionJournalLedgerFromPayload(v3Payload);
+      const legacyArtifact = createJournalExportArtifact({
+        kind: artifact.archive.kind,
+        formatVersion: artifact.archive.formatVersion,
+        exportedAtUs: artifact.archive.exportedAtUs,
+        source: artifact.archive.source,
+        payload: {
+          kind: "browser-session-state",
+          version: 3,
+          data: v3Payload as unknown as JournalArchiveJson,
+        },
+        attachments: artifact.archive.attachments,
+        summary: sessionJournalSummary(v3Payload, v3Ledger),
+        stateSha256: sessionJournalStateSha256(v3Payload),
+        reportSha256: sessionJournalReportSha256(v3Ledger),
+      });
+      await store.commitUserDataRestore(
+        await store.prepareUserDataRestore(legacyArtifact.contents),
+      );
+
+      await expect(application.commitManualSafely(command))
+        .rejects.toBeInstanceOf(ManualExecutionCommitStatusUncertainError);
+      // The known legacy condition converts immediately, without a retry.
+      expect(store.commitCalls).toBe(1);
+      const ledger = await store.load();
+      expect(ledger.executions).toHaveLength(1);
+
+      // The uncertain recovery never upgrades legacy evidence after the fact.
+      const after = await store.exportUserData();
+      const afterPayload = after.archive.payload.data as unknown as SessionJournalPayload;
+      expect(afterPayload.manualSubmissions).toHaveLength(1);
+      expect(afterPayload.manualSubmissions[0]?.[1].revision).toBeNull();
+      expect(afterPayload.manualSubmissions[0]?.[1].command).toBeNull();
+    } finally {
+      await source.close();
       await application.close();
     }
   });

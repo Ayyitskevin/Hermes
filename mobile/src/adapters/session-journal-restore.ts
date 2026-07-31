@@ -24,6 +24,11 @@ import type {
 } from "../application/journal-store";
 import { prepareDailyJournalEntry } from "../application/prepare-daily-journal";
 import {
+  manualExecutionSourcePayloadHash,
+  type PreparedManualExecution,
+  verifyPreparedManualExecution,
+} from "../application/prepare-manual-execution";
+import {
   preparePlaybookDefinition,
   type PlaybookDefinitionAction,
   type PlaybookDefinitionState,
@@ -69,10 +74,19 @@ export interface SessionManualSubmission extends UnacknowledgedManualExecution {
    * fields, execution rows, source identity, or payload hashes.
    */
   readonly revision: string | null;
+  /**
+   * The lossless frozen prepared command paired with the revision. Legacy
+   * payloads carry an explicit null; enteredAt/executedAt detail cannot be
+   * reconstructed from the execution row, so it is never backfilled.
+   */
+  readonly command: PreparedManualExecution | null;
 }
 
 /** v2/v3 manual submissions predate exact recovery evidence. */
-export type SessionLegacyManualSubmission = Omit<SessionManualSubmission, "revision">;
+export type SessionLegacyManualSubmission = Omit<
+  SessionManualSubmission,
+  "revision" | "command"
+>;
 
 export interface SessionReviewSubmission {
   readonly revision: string;
@@ -623,6 +637,16 @@ const canonicalDecimal: Validator = (value, label) => {
   });
   if (!parsed.ok || parsed.value !== value) throw new Error(label + " must be a canonical decimal.");
 };
+const canonicalDecimalAllowingZero: Validator = (value, label) => {
+  boundedString(value, label, 64);
+  const parsed = canonicalizeDecimal(value as string, {
+    allowZero: true,
+    maxIntegerDigits: 38,
+    maxFractionDigits: 18,
+    maxTotalDigits: 38,
+  });
+  if (!parsed.ok || parsed.value !== value) throw new Error(label + " must be a canonical decimal.");
+};
 const currency: Validator = (value, label) => {
   boundedString(value, label, 12);
   if (currencyMinorUnit(value as string) === null) throw new Error(label + " is unsupported.");
@@ -690,6 +714,25 @@ const manualSubmissionShape = objectShape({
   side: oneOf("BUY", "SELL"),
   acknowledged: bool,
 });
+const manualCommandShape = objectShape({
+  submissionId: hash,
+  accountName: text,
+  timeZone: text,
+  defaultCurrency: currency,
+  symbol: text,
+  assetClass: oneOf("stock", "etf"),
+  side: oneOf("BUY", "SELL"),
+  positionEffect: oneOf("AUTO", "OPEN", "CLOSE"),
+  quantity: canonicalDecimal,
+  price: canonicalDecimal,
+  fee: canonicalDecimalAllowingZero,
+  feeMinor: canonicalSqliteInteger,
+  minorUnit: safeCount,
+  enteredAt: text,
+  executedAt: text,
+  occurredAtUs: canonicalUnsignedInteger,
+  revision: hash,
+});
 const manualSubmissionShapeV4 = objectShape({
   submissionId: hash,
   executionId: identifier,
@@ -697,6 +740,7 @@ const manualSubmissionShapeV4 = objectShape({
   side: oneOf("BUY", "SELL"),
   acknowledged: bool,
   revision: nullable(hash),
+  command: nullable(manualCommandShape),
 });
 // Mirrors the SQLite rollback contract: trimmed text of 3-500 characters.
 const rollbackReasonText: Validator = (value, label) => {
@@ -1335,6 +1379,63 @@ function assertPlaybookDefinitionSemantics(
   }
 }
 
+function assertManualSubmissionEvidence(
+  payload: SessionJournalPayload,
+  submissionId: string,
+  submission: SessionManualSubmission,
+  execution: SessionExecution,
+  instrument: JournalInstrumentRecord,
+  accounts: ReadonlyMap<string, JournalAccountRecord>,
+): void {
+  if ((submission.revision === null) !== (submission.command === null)) {
+    throw new Error("A manual submission's exact recovery evidence is incomplete.");
+  }
+  if (submission.revision === null || submission.command === null) return;
+  let verified: PreparedManualExecution;
+  try {
+    verified = verifyPreparedManualExecution(submission.command);
+  } catch (error) {
+    throw new Error("A manual submission command does not bind its exact reviewed values.", {
+      cause: error,
+    });
+  }
+  const account = accounts.get(execution.accountId);
+  const fee = execution.fees[0];
+  const feeMatches = verified.feeMinor === "0"
+    ? execution.fees.length === 0
+    : execution.fees.length === 1
+      && fee !== undefined
+      && fee.category === "COMMISSION"
+      && fee.currency === verified.defaultCurrency
+      && fee.costMinor === verified.feeMinor
+      && fee.minorUnit === verified.minorUnit;
+  if (
+    verified.revision !== submission.revision
+    || verified.submissionId !== submissionId
+    || verified.accountName !== account?.name
+    || verified.timeZone !== payload.workspace?.timeZone
+    || verified.defaultCurrency !== payload.workspace?.defaultCurrency
+    || verified.defaultCurrency !== execution.quoteCurrency
+    || verified.symbol !== instrument.symbol
+    || verified.assetClass !== instrument.assetClass
+    || verified.side !== execution.side
+    || verified.positionEffect !== execution.positionEffect
+    || verified.quantity !== execution.quantity
+    || verified.price !== execution.price
+    || verified.occurredAtUs !== execution.occurredAtUs
+    || instrument.multiplier !== "1"
+    || execution.multiplier !== "1"
+    || execution.payloadHash !== manualExecutionSourcePayloadHash(
+      verified,
+      execution.accountId,
+      execution.instrumentId,
+    )
+    || !feeMatches
+  ) {
+    throw new Error("A manual submission command conflicts with its committed execution.");
+  }
+}
+
 function assertPayloadSemantics(
   payload: SessionJournalSourcePayload,
   ledger: JournalLedgerSnapshot,
@@ -1393,6 +1494,13 @@ function assertPayloadSemantics(
   assertUnique(allExecutions.map((execution) => execution.id), "Execution IDs");
   assertUnique(allExecutions.map((execution) => execution.sourceIdentity), "Execution sources");
   assertUnique(allExecutions.map((execution) => execution.ledgerSequence), "Execution sequences");
+  // Commit resolves runtime identity by exact account name and exact
+  // (symbol, asset class): duplicates would make exact retry ambiguous.
+  assertUnique(payload.accounts.map((account) => account.name), "Account names");
+  assertUnique(
+    payload.instruments.map((instrument) => `${instrument.symbol} ${instrument.assetClass}`),
+    "Instrument identities",
+  );
 
   for (const account of payload.accounts) {
     if (account.baseCurrency !== payload.workspace.defaultCurrency) {
@@ -1509,6 +1617,17 @@ function assertPayloadSemantics(
       || instrument.symbol !== submission.symbol
     ) {
       throw new Error("A manual submission has inconsistent execution ownership.");
+    }
+    if (payload.stateVersion === 4) {
+      // stateVersion 4 narrows the payload, not the loop variable's element type.
+      assertManualSubmissionEvidence(
+        payload,
+        submissionId,
+        submission as SessionManualSubmission,
+        execution,
+        instrument,
+        accounts,
+      );
     }
     manualExecutionIds.add(execution.id);
   }
@@ -1868,7 +1987,7 @@ function migrateSessionJournalPayloadV3(
     ...payload,
     stateVersion: 4,
     manualSubmissions: payload.manualSubmissions.map(([submissionId, submission]) => (
-      [submissionId, { ...submission, revision: null }] as const
+      [submissionId, { ...submission, revision: null, command: null }] as const
     )),
     rollbackReasons: payload.receipts
       .filter((receipt) => receipt.rolledBackAtUs !== null)

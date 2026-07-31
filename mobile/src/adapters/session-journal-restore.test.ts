@@ -7,6 +7,7 @@ import {
   type JournalArchiveUnsigned,
 } from "../application/journal-archive";
 import { JournalRestoreError } from "../application/journal-store";
+import { ManualExecutionExactEvidenceUnavailableError } from "../application/journal-store";
 import { prepareCsvImport } from "../application/prepare-csv-import";
 import { prepareDailyJournalEntry } from "../application/prepare-daily-journal";
 import { preparePlaybookDefinition } from "../application/prepare-playbook-definition";
@@ -43,6 +44,7 @@ import {
   type SessionJournalPayload,
   type SessionJournalPayloadV2,
   type SessionJournalPayloadV3,
+  type SessionManualSubmission,
 } from "./session-journal-restore";
 import { SessionJournalStore } from "./session-journal-store";
 import { MOBILE_SCHEMA_MIGRATIONS, sha256Hex } from "./sqlite/schema";
@@ -767,13 +769,18 @@ describe("browser session user-data restore", () => {
       const payload = structuredClone(
         source.archive.payload.data,
       ) as unknown as SessionJournalPayload;
-      if (payload.activeExecutions[0] === undefined) {
-        throw new Error("Expected an active execution in the browser restore fixture.");
+      // Tamper an import-owned execution: manual-owned executions are now
+      // caught earlier by the exact-evidence ownership cross-check.
+      const importedIndex = payload.activeExecutions.findIndex((execution) => (
+        !execution.sourceIdentity.startsWith("manual:v1:")
+      ));
+      if (importedIndex === -1) {
+        throw new Error("Expected an imported active execution in the browser restore fixture.");
       }
       const incompatible: SessionJournalPayload = {
         ...payload,
         activeExecutions: payload.activeExecutions.map((execution, index) => (
-          index === 0
+          index === importedIndex
             ? { ...execution, occurredAtUs: "9223372036854775807" }
             : execution
         )),
@@ -1361,7 +1368,7 @@ describe("browser session user-data restore", () => {
         receipts: current.receipts,
         receiptByRevision: current.receiptByRevision,
         manualSubmissions: current.manualSubmissions.map(([submissionId, submission]) => {
-          const { revision: _revision, ...legacySubmission } = submission;
+          const { revision: _revision, command: _command, ...legacySubmission } = submission;
           return [submissionId, legacySubmission] as const;
         }),
         reviewVersions: [legacy],
@@ -1432,7 +1439,7 @@ describe("browser session user-data restore", () => {
       expect(migratedPayload.stateVersion).toBe(4);
       expect(migratedPayload.manualSubmissions.length).toBeGreaterThan(0);
       expect(migratedPayload.manualSubmissions.every(([, submission]) => (
-        submission.revision === null
+        submission.revision === null && submission.command === null
       ))).toBe(true);
       expect(migratedPayload.rollbackReasons).toEqual([]);
       expect(migratedPayload.playbookDefinitionIdentities).toEqual([]);
@@ -1503,7 +1510,7 @@ describe("browser session user-data restore", () => {
         ...legacyBase,
         stateVersion: 3,
         manualSubmissions: current.manualSubmissions.map(([submissionId, submission]) => {
-          const { revision: _revision, ...legacySubmission } = submission;
+          const { revision: _revision, command: _command, ...legacySubmission } = submission;
           return [submissionId, legacySubmission] as const;
         }),
       };
@@ -1539,11 +1546,15 @@ describe("browser session user-data restore", () => {
       expect(committed.outcome).toBe("committed");
       expect(committed.reportSha256).toBe(v3Artifact.archive.reportSha256);
 
-      // A legacy duplicate save can never acquire a revision it never recorded.
-      const legacyDuplicate = await destination.commitManualExecution(
+      // A direct save of the same command is not exact proof against legacy
+      // null evidence: it must fail closed, never return duplicate, and never
+      // backfill. The revision-free startup continuation stays available.
+      await expect(destination.commitManualExecution(
         manual("a", "AAPL", "92233720368547758.07"),
-      );
-      expect(legacyDuplicate.outcome).toBe("duplicate");
+      )).rejects.toBeInstanceOf(ManualExecutionExactEvidenceUnavailableError);
+      expect(await destination.loadUnacknowledgedManualExecutions()).toEqual([
+        expect.objectContaining({ symbol: "AAPL", side: "BUY" }),
+      ]);
 
       const migrated = await destination.exportUserData();
       const migratedPayload = (
@@ -1553,7 +1564,7 @@ describe("browser session user-data restore", () => {
       expect(migratedPayload.stateVersion).toBe(4);
       expect(migratedPayload.manualSubmissions.length).toBeGreaterThan(0);
       expect(migratedPayload.manualSubmissions.every(([, submission]) => (
-        submission.revision === null
+        submission.revision === null && submission.command === null
       ))).toBe(true);
       expect(migratedPayload.rollbackReasons).toEqual([[rolledBackReceipt.id, null]]);
       expect(migrated.archive.reportSha256).toBe(v3Artifact.archive.reportSha256);
@@ -1666,6 +1677,288 @@ describe("browser session user-data restore", () => {
       expect(roundTrip.archive.summary).toEqual(artifact.archive.summary);
     } finally {
       await store.close();
+      await destination.close();
+    }
+  });
+
+  it("persists paired exact manual evidence across export and restore", async () => {
+    const source = await sourceArchive();
+    const destination = new SessionJournalStore();
+    try {
+      const command = manual("a", "AAPL", "92233720368547758.07");
+      const payload = structuredClone(
+        source.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const entry = payload.manualSubmissions[0];
+      if (entry === undefined || payload.manualSubmissions.length !== 1) {
+        throw new Error("Expected one manual submission in the evidence fixture.");
+      }
+      expect(entry[1].revision).toBe(command.revision);
+      expect(entry[1].command).toEqual(command);
+
+      await destination.commitUserDataRestore(
+        await destination.prepareUserDataRestore(source.contents),
+      );
+      const roundTrip = await destination.exportUserData();
+      const restoredPayload = (
+        roundTrip.archive.payload.data
+      ) as unknown as SessionJournalPayload;
+      expect(restoredPayload.manualSubmissions).toEqual(payload.manualSubmissions);
+      expect(roundTrip.archive.stateSha256).toBe(source.archive.stateSha256);
+      expect(roundTrip.archive.reportSha256).toBe(source.archive.reportSha256);
+    } finally {
+      await source.store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects re-signed archives whose manual evidence is unpaired, mismatched, or conflicts with the execution", async () => {
+    const source = await sourceArchive();
+    const destination = new SessionJournalStore();
+    try {
+      const command = manual("a", "AAPL", "92233720368547758.07");
+      const payload = structuredClone(
+        source.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const entry = payload.manualSubmissions[0];
+      if (entry === undefined || payload.manualSubmissions.length !== 1) {
+        throw new Error("Expected one manual submission in the evidence fixture.");
+      }
+      const reseal = (tampered: SessionJournalPayload): string => {
+        const ledger = sessionJournalLedgerFromPayload(tampered);
+        return rebuild(source.archive, {
+          payload: {
+            ...source.archive.payload,
+            data: tampered as unknown as JournalArchiveJson,
+          },
+          summary: sessionJournalSummary(tampered, ledger),
+          stateSha256: sessionJournalStateSha256(tampered),
+          reportSha256: sessionJournalReportSha256(ledger),
+        });
+      };
+      const withSubmission = (submission: SessionManualSubmission): SessionJournalPayload => ({
+        ...payload,
+        manualSubmissions: [[entry[0], submission]],
+      });
+
+      // The adversarial case: a price-101 command re-signed against the
+      // committed price-100 execution must fail even with a consistent pair.
+      const swapped = manual("a", "AAPL", "92233720368547758.07", { price: "101" });
+      expect(swapped.revision).not.toBe(entry[1].revision);
+      await expect(destination.prepareUserDataRestore(reseal(withSubmission({
+        ...entry[1],
+        revision: swapped.revision,
+        command: swapped,
+      })))).rejects.toMatchObject({
+        conflict: {
+          code: "invalid_payload",
+          message: expect.stringMatching(/conflicts with its committed execution/i),
+        },
+      });
+
+      const invalidEvidence: Record<string, SessionManualSubmission> = {
+        "unpaired missing revision": { ...entry[1], revision: null },
+        "unpaired missing command": { ...entry[1], command: null },
+        "mismatched pair revision": { ...entry[1], revision: "0".repeat(64) },
+        "internally inconsistent command": {
+          ...entry[1],
+          command: { ...command, price: "101" },
+        },
+      };
+      for (const submission of Object.values(invalidEvidence)) {
+        await expect(destination.prepareUserDataRestore(reseal(withSubmission(submission))))
+          .rejects.toMatchObject({ conflict: { code: "invalid_payload" } });
+      }
+      expect((await destination.load()).workspace).toBeNull();
+    } finally {
+      await source.store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects a re-signed archive whose execution keeps a stale manual payload hash", async () => {
+    const source = await sourceArchive();
+    const destination = new SessionJournalStore();
+    try {
+      const payload = structuredClone(
+        source.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const entry = payload.manualSubmissions[0];
+      if (entry === undefined || payload.manualSubmissions.length !== 1) {
+        throw new Error("Expected one manual submission in the evidence fixture.");
+      }
+      const linked = payload.activeExecutions.find((execution) => (
+        execution.id === entry[1].executionId
+      ));
+      if (linked === undefined || linked.price !== "100") {
+        throw new Error("Expected the linked price-100 manual execution.");
+      }
+      // The adversary moves the paired command AND the execution row to price
+      // 101 with a valid revision, but cannot recompute the immutable source
+      // payload hash committed for price 100.
+      const swapped = manual("a", "AAPL", "92233720368547758.07", { price: "101" });
+      const tampered: SessionJournalPayload = {
+        ...payload,
+        activeExecutions: payload.activeExecutions.map((execution) => (
+          execution.id === linked.id ? { ...execution, price: "101" } : execution
+        )),
+        manualSubmissions: [[entry[0], {
+          ...entry[1],
+          revision: swapped.revision,
+          command: swapped,
+        }]],
+      };
+      const ledger = sessionJournalLedgerFromPayload(tampered);
+      const contents = rebuild(source.archive, {
+        payload: {
+          ...source.archive.payload,
+          data: tampered as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(tampered, ledger),
+        stateSha256: sessionJournalStateSha256(tampered),
+        reportSha256: sessionJournalReportSha256(ledger),
+      });
+      await expect(destination.prepareUserDataRestore(contents))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/conflicts with its committed execution/i),
+          },
+        });
+      expect((await destination.load()).workspace).toBeNull();
+    } finally {
+      await source.store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects a re-signed archive that inflates the linked manual multiplier", async () => {
+    const source = await sourceArchive();
+    const destination = new SessionJournalStore();
+    try {
+      const payload = structuredClone(
+        source.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const entry = payload.manualSubmissions[0];
+      if (entry === undefined || payload.manualSubmissions.length !== 1) {
+        throw new Error("Expected one manual submission in the evidence fixture.");
+      }
+      const linked = payload.activeExecutions.find((execution) => (
+        execution.id === entry[1].executionId
+      ));
+      const linkedInstrument = linked === undefined
+        ? undefined
+        : payload.instruments.find((instrument) => (
+            instrument.id === linked.instrumentId
+          ));
+      if (
+        linked === undefined
+        || linkedInstrument === undefined
+        || linked.multiplier !== "1"
+        || linkedInstrument.multiplier !== "1"
+      ) {
+        throw new Error("Expected the linked manual execution and instrument.");
+      }
+      // The adversary scales normalization 100x by moving both multipliers
+      // while keeping the exact command and source payload hash valid.
+      const tampered: SessionJournalPayload = {
+        ...payload,
+        instruments: payload.instruments.map((instrument) => (
+          instrument.id === linkedInstrument.id
+            ? { ...instrument, multiplier: "100" }
+            : instrument
+        )),
+        activeExecutions: payload.activeExecutions.map((execution) => (
+          execution.id === linked.id ? { ...execution, multiplier: "100" } : execution
+        )),
+      };
+      const ledger = sessionJournalLedgerFromPayload(tampered);
+      const contents = rebuild(source.archive, {
+        payload: {
+          ...source.archive.payload,
+          data: tampered as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(tampered, ledger),
+        stateSha256: sessionJournalStateSha256(tampered),
+        reportSha256: sessionJournalReportSha256(ledger),
+      });
+      await expect(destination.prepareUserDataRestore(contents))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/conflicts with its committed execution/i),
+          },
+        });
+      expect((await destination.load()).workspace).toBeNull();
+    } finally {
+      await source.store.close();
+      await destination.close();
+    }
+  });
+
+  it("rejects re-signed archives with duplicate runtime account or instrument identities", async () => {
+    const source = await sourceArchive();
+    const destination = new SessionJournalStore();
+    try {
+      const payload = structuredClone(
+        source.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const account = payload.accounts[0];
+      const instrument = payload.instruments[0];
+      if (account === undefined || instrument === undefined) {
+        throw new Error("Expected an account and an instrument in the fixture.");
+      }
+      const reseal = (tampered: SessionJournalPayload): string => {
+        const ledger = sessionJournalLedgerFromPayload(tampered);
+        return rebuild(source.archive, {
+          payload: {
+            ...source.archive.payload,
+            data: tampered as unknown as JournalArchiveJson,
+          },
+          summary: sessionJournalSummary(tampered, ledger),
+          stateSha256: sessionJournalStateSha256(tampered),
+          reportSha256: sessionJournalReportSha256(ledger),
+        });
+      };
+      const byId = <Value extends { readonly id: string }>(values: readonly Value[]) => (
+        [...values].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+      );
+
+      // Commit resolves accounts by exact name and instruments by exact
+      // (symbol, asset class): a second row with the same runtime identity
+      // would let exact retry resolve the wrong duplicate.
+      const duplicateAccount: SessionJournalPayload = {
+        ...payload,
+        accounts: byId([
+          ...payload.accounts,
+          { ...account, id: `${account.id}:shadow` },
+        ]),
+      };
+      await expect(destination.prepareUserDataRestore(reseal(duplicateAccount)))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/Account names contains duplicates/i),
+          },
+        });
+
+      const duplicateInstrument: SessionJournalPayload = {
+        ...payload,
+        instruments: byId([
+          ...payload.instruments,
+          { ...instrument, id: `${instrument.id}:shadow` },
+        ]),
+      };
+      await expect(destination.prepareUserDataRestore(reseal(duplicateInstrument)))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/Instrument identities contains duplicates/i),
+          },
+        });
+      expect((await destination.load()).workspace).toBeNull();
+    } finally {
+      await source.store.close();
       await destination.close();
     }
   });

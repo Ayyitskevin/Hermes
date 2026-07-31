@@ -10,7 +10,14 @@ import type {
 import type {
   JournalLedgerSnapshot,
   JournalPlaybookDefinitionRecord,
+  ManualExecutionCommitResult,
 } from "../../application/journal-store";
+import { JournalManualExecutionError } from "../../application/journal-store";
+import { ManualExecutionExactEvidenceUnavailableError } from "../../application/journal-store";
+import {
+  JournalApplication,
+  ManualExecutionCommitStatusUncertainError,
+} from "../../application/journal-application";
 import {
   createJournalExportArtifact,
   parseJournalArchive,
@@ -23,6 +30,7 @@ import {
 import {
   prepareManualExecution,
   type ManualExecutionInput,
+  type PreparedManualExecution,
 } from "../../application/prepare-manual-execution";
 import { preparePlaybookDefinition } from "../../application/prepare-playbook-definition";
 import {
@@ -324,24 +332,124 @@ function deterministicRuntime(): JournalStoreRuntime {
   };
 }
 
-async function createHarness(runtime: JournalStoreRuntime = deterministicRuntime()) {
+async function createHarness(
+  runtime: JournalStoreRuntime = deterministicRuntime(),
+  database?: SqlDatabase,
+) {
   const SQL = await sqlJs;
-  const database = new SqlJsDatabase(new SQL.Database());
-  await database.execute("PRAGMA foreign_keys = ON");
-  await database.transaction(async () => {
+  const resolvedDatabase = database ?? new SqlJsDatabase(new SQL.Database());
+  await resolvedDatabase.execute("PRAGMA foreign_keys = ON");
+  await resolvedDatabase.transaction(async () => {
     for (const migration of MOBILE_SCHEMA_MIGRATIONS) {
       for (const statement of migration.statements) {
-        await database.execute(statement);
+        await resolvedDatabase.execute(statement);
       }
     }
     const current = MOBILE_SCHEMA_MIGRATIONS.at(-1);
     if (current === undefined) throw new Error("Test schema has no migrations.");
-    await database.execute(`PRAGMA user_version = ${current.toVersion}`);
+    await resolvedDatabase.execute(`PRAGMA user_version = ${current.toVersion}`);
   });
   return {
-    database,
-    store: new SqliteJournalStore(database, runtime),
+    database: resolvedDatabase,
+    store: new SqliteJournalStore(resolvedDatabase, runtime),
   };
+}
+
+/** Read-only result fault: rewrites query rows without touching stored data. */
+class FaultedQueryDatabase extends SqlJsDatabase {
+  fault: ((statement: string, rows: readonly SqlRow[]) => readonly SqlRow[]) | null = null;
+  runFault: ((statement: string, result: SqlRunResult) => SqlRunResult) | null = null;
+  strongBinderQueries = 0;
+  transitionUpdates = 0;
+
+  override async query<Row extends SqlRow>(
+    statement: string,
+    values: SqlParameters = [],
+  ): Promise<readonly Row[]> {
+    if (statement.includes("instrument_quote_currency_code")) {
+      this.strongBinderQueries += 1;
+    }
+    const rows = await super.query<Row>(statement, values);
+    if (this.fault === null) return rows;
+    return this.fault(statement, rows) as readonly Row[];
+  }
+
+  override async run(statement: string, values: SqlParameters = []): Promise<SqlRunResult> {
+    if (statement.includes("SET state = 'committed'")) {
+      this.transitionUpdates += 1;
+    }
+    const result = await super.run(statement, values);
+    if (this.runFault === null) return result;
+    return this.runFault(statement, result);
+  }
+}
+
+class CountingSqliteStore extends SqliteJournalStore {
+  commitCalls = 0;
+  override async commitManualExecution(
+    command: PreparedManualExecution,
+  ): Promise<ManualExecutionCommitResult> {
+    this.commitCalls += 1;
+    return super.commitManualExecution(command);
+  }
+}
+
+/**
+ * Holds a transaction open after its operation completes, then forces a
+ * rollback. A second store sharing the connection must fail safely instead
+ * of reading the uncommitted work.
+ */
+class HoldingTransactionDatabase implements SqlDatabase {
+  private pendingHold: { signal: () => void; released: Promise<void> } | null = null;
+
+  constructor(private readonly delegate: SqlDatabase) {}
+
+  holdNextTransaction(): { started: Promise<void>; release: () => void } {
+    if (this.pendingHold !== null) throw new Error("A transaction hold is already armed.");
+    let signal = (): void => undefined;
+    let release = (): void => undefined;
+    const started = new Promise<void>((resolve) => {
+      signal = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.pendingHold = { signal, released };
+    return { started, release };
+  }
+
+  async execute(statement: string): Promise<SqlRunResult> {
+    return this.delegate.execute(statement);
+  }
+
+  async run(statement: string, values: SqlParameters = []): Promise<SqlRunResult> {
+    return this.delegate.run(statement, values);
+  }
+
+  async query<Row extends SqlRow>(
+    statement: string,
+    values: SqlParameters = [],
+  ): Promise<readonly Row[]> {
+    return this.delegate.query<Row>(statement, values);
+  }
+
+  async transaction<Result>(operation: () => Promise<Result>): Promise<Result> {
+    const hold = this.pendingHold;
+    this.pendingHold = null;
+    return this.delegate.transaction(async () => {
+      const result = await operation();
+      if (hold !== null) {
+        hold.signal();
+        await hold.released;
+        throw new Error("Test-induced rollback after the held transaction.");
+      }
+      return result;
+    });
+  }
+
+  async close(): Promise<void> {
+    return this.delegate.close();
+  }
 }
 
 function preparedCsv(rawInput = ROUND_TRIP_CSV, sourceName = "fills.csv") {
@@ -1706,6 +1814,1074 @@ describe("SqliteJournalStore", () => {
       expect(await count(invalidHarness.database, "projection_rebuild_runs")).toBe(0);
     } finally {
       await invalidHarness.store.close();
+    }
+  });
+
+  it("proves exact manual commit evidence only for the frozen prepared command", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const command = preparedManual("3");
+      const committed = await store.commitManualExecution(command);
+
+      await expect(store.loadManualExecutionCommitEvidence(preparedManual("4")))
+        .resolves.toBeNull();
+      const evidence = await store.loadManualExecutionCommitEvidence(command);
+      expect(evidence?.executionId).toBe(committed.executionId);
+      expect(evidence?.ledger.executions.map((execution) => execution.id))
+        .toEqual([committed.executionId]);
+
+      // Native response loss can span a restart: evidence stays durable.
+      const recreated = new SqliteJournalStore(database, deterministicRuntime());
+      const durable = await recreated.loadManualExecutionCommitEvidence(command);
+      expect(durable?.executionId).toBe(committed.executionId);
+
+      // A changed canonical command is a deterministic conflict, never success.
+      await expect(recreated.loadManualExecutionCommitEvidence(preparedManual("3", {
+        price: "101",
+      }))).rejects.toBeInstanceOf(JournalManualExecutionError);
+      await expect(recreated.loadManualExecutionCommitEvidence({
+        ...command,
+        enteredAt: "2026-07-01T09:31:00",
+      })).rejects.toBeInstanceOf(JournalManualExecutionError);
+
+      const ledger = await recreated.load();
+      expect(ledger.executions).toHaveLength(1);
+      expect(ledger.executions[0]?.price).toBe("100");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("rejects every changed canonical manual field without touching the ledger", async () => {
+    const base = preparedManual("4");
+    const mutations: ReadonlyArray<readonly [string, () => PreparedManualExecution]> = [
+      ["submissionId", () => ({ ...base, submissionId: "5".repeat(64) })],
+      ["accountName", () => preparedManual("4", { accountName: "Other brokerage" })],
+      ["timeZone", () => preparedManual("4", { timeZone: "UTC" })],
+      ["defaultCurrency", () => preparedManual("4", { defaultCurrency: "EUR" })],
+      ["symbol", () => preparedManual("4", { symbol: "MSFT" })],
+      ["assetClass", () => preparedManual("4", { assetClass: "etf" })],
+      ["side", () => preparedManual("4", { side: "SELL" })],
+      ["positionEffect", () => preparedManual("4", { positionEffect: "CLOSE" })],
+      ["quantity", () => preparedManual("4", { quantity: "3" })],
+      ["price", () => preparedManual("4", { price: "101" })],
+      ["fee", () => preparedManual("4", { fee: "0.25" })],
+      ["feeMinor", () => ({ ...base, feeMinor: "999" })],
+      ["minorUnit", () => ({ ...base, minorUnit: 0 })],
+      ["enteredAt", () => ({ ...base, enteredAt: "2026-07-01T09:31:00" })],
+      ["executedAt", () => preparedManual("4", { executedAt: "2026-07-01T10:30:00" })],
+      ["occurredAtUs", () => ({ ...base, occurredAtUs: "1" })],
+    ];
+    for (const [field, mutate] of mutations) {
+      const { database, store } = await createHarness();
+      try {
+        await store.commitManualExecution(base);
+        const before = {
+          ledger: JSON.stringify(await store.load()),
+          submissions: await count(database, "manual_execution_submissions"),
+        };
+        await expect(store.commitManualExecution(mutate()), field)
+          .rejects.toBeInstanceOf(JournalManualExecutionError);
+        expect(JSON.stringify(await store.load()), field).toBe(before.ledger);
+        expect(await count(database, "manual_execution_submissions"), field)
+          .toBe(before.submissions);
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("never returns exact evidence when actual current facts changed behind stored hashes", async () => {
+    const ownershipFault = (mutate: (row: SqlRow) => SqlRow) => (
+      statement: string,
+      rows: readonly SqlRow[],
+    ) => (
+      statement.includes("instrument_quote_currency_code") ? rows.map(mutate) : rows
+    );
+    const feeRowsFault = (mutate: (rows: readonly SqlRow[]) => readonly SqlRow[]) => (
+      statement: string,
+      rows: readonly SqlRow[],
+    ) => (
+      statement.includes("WHERE fee.execution_version_id = ?") ? mutate(rows) : rows
+    );
+    const versionFault = (mutate: (rows: readonly SqlRow[]) => readonly SqlRow[]) => (
+      statement: string,
+      rows: readonly SqlRow[],
+    ) => (
+      statement.includes("external_order_id") ? mutate(rows) : rows
+    );
+    const cases: ReadonlyArray<readonly [
+      string,
+      (statement: string, rows: readonly SqlRow[]) => readonly SqlRow[],
+    ]> = [
+      ["altered price", ownershipFault((row) => ({ ...row, price_text: "101" }))],
+      ["altered time", ownershipFault((row) => ({ ...row, executed_at_us_text: "1" }))],
+      ["altered account", ownershipFault((row) => ({ ...row, account_name: "Other brokerage" }))],
+      ["altered instrument", ownershipFault((row) => ({ ...row, symbol: "MSFT" }))],
+      ["altered source key", ownershipFault((row) => ({
+        ...row,
+        stable_source_key: "manual:v1:other",
+      }))],
+      ["altered workspace currency", ownershipFault((row) => ({
+        ...row,
+        default_currency_code: "EUR",
+      }))],
+      ["altered multiplier", ownershipFault((row) => ({ ...row, multiplier_text: "100" }))],
+      ["altered payload hash", ownershipFault((row) => ({
+        ...row,
+        source_payload_sha256: "0".repeat(64),
+      }))],
+      ["altered fee minor", feeRowsFault((rows) => rows.map((row) => ({
+        ...row,
+        cost_minor_text: "11",
+      })))],
+      ["missing fee row", feeRowsFault(() => [])],
+      ["extra fee row", feeRowsFault((rows) => (
+        rows[0] === undefined ? rows : [...rows, { ...rows[0], component_ordinal: 1 }]
+      ))],
+      ["extra execution version", versionFault((rows) => (
+        rows[0] === undefined ? rows : [...rows, { ...rows[0], id: "version:shadow" }]
+      ))],
+      ["non-canonical current version", versionFault((rows) => rows.map((row) => ({
+        ...row,
+        version_number: 2,
+      })))],
+      ["external order id", versionFault((rows) => rows.map((row) => ({
+        ...row,
+        external_order_id: "ext-order",
+      })))],
+      ["external execution id", versionFault((rows) => rows.map((row) => ({
+        ...row,
+        external_execution_id: "ext-exec",
+      })))],
+      ["edit reason", versionFault((rows) => rows.map((row) => ({
+        ...row,
+        edit_reason: "tampered",
+      })))],
+    ];
+    for (const [label, fault] of cases) {
+      const SQL = await sqlJs;
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      try {
+        const command = preparedManual("3");
+        await store.commitManualExecution(command);
+        const ledgerBefore = JSON.stringify(await store.load());
+        database.fault = fault;
+        await expect(store.loadManualExecutionCommitEvidence(command), label)
+          .resolves.toBeNull();
+        // The reviewer path: exact retry must also fail closed through the
+        // shared strong binder, never return duplicate, never mutate.
+        database.strongBinderQueries = 0;
+        await expect(store.commitManualExecution(command), label)
+          .rejects.toBeInstanceOf(JournalManualExecutionError);
+        expect(database.strongBinderQueries, `${label} binder reached by retry`)
+          .toBeGreaterThan(0);
+        expect(JSON.stringify(await store.load()), label).toBe(ledgerBefore);
+        database.fault = null;
+        const control = await store.loadManualExecutionCommitEvidence(command);
+        expect(control, `${label} positive control`).not.toBeNull();
+        const retry = await store.commitManualExecution(command);
+        expect(retry.outcome, `${label} exact retry positive control`).toBe("duplicate");
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("fails exact evidence safely while another store holds an uncommitted transaction", async () => {
+    const SQL = await sqlJs;
+    const shared = new HoldingTransactionDatabase(new SqlJsDatabase(new SQL.Database()));
+    const { store: storeA } = await createHarness(deterministicRuntime(), shared);
+    const storeB = new SqliteJournalStore(shared, deterministicRuntime());
+    try {
+      const command = preparedManual("3");
+      const gate = shared.holdNextTransaction();
+      const commitPromise = storeA.commitManualExecution(command);
+      await gate.started;
+
+      // Store A's committed-state rows exist but its transaction is open:
+      // Store B must fail safely rather than read uncommitted proof.
+      await expect(storeB.loadManualExecutionCommitEvidence(command)).rejects.toThrow();
+
+      gate.release();
+      await expect(commitPromise).rejects.toThrow(/Test-induced rollback/);
+      expect(await count(shared, "manual_execution_submissions")).toBe(0);
+      expect(await count(shared, "executions")).toBe(0);
+      await expect(storeB.loadManualExecutionCommitEvidence(command)).resolves.toBeNull();
+    } finally {
+      await storeA.close();
+    }
+  });
+
+  it("commitManualSafely cannot false-succeed through retry when actual facts do not bind", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    await createHarness(deterministicRuntime(), database);
+    const store = new CountingSqliteStore(database, deterministicRuntime());
+    const application = new JournalApplication(store, "encrypted-device");
+    try {
+      const command = preparedManual("3");
+      await application.commitManual(command);
+      const ledgerBefore = JSON.stringify(await store.load());
+
+      // The reviewer path: facts faulted to price 101 while stored
+      // revision/command JSON and source payload hash remain plausible.
+      database.fault = (statement, rows) => (
+        statement.includes("instrument_quote_currency_code")
+          ? rows.map((row) => ({ ...row, price_text: "101" }))
+          : rows
+      );
+      store.commitCalls = 0;
+      await expect(application.commitManualSafely(command))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      expect(store.commitCalls).toBe(1);
+      expect(JSON.stringify(await store.load())).toBe(ledgerBefore);
+
+      // Coherent facts still recover response loss as one exact duplicate.
+      database.fault = null;
+      const recovered = await application.commitManualSafely(command);
+      expect(recovered.outcome).toBe("duplicate");
+      expect(recovered.ledger.executions).toHaveLength(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("rejects retry and evidence when a committed submission link does not match the identity execution", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      const commandA = preparedManual("3");
+      const commandB = preparedManual("4", { symbol: "MSFT" });
+      const committedA = await store.commitManualExecution(commandA);
+      const committedB = await store.commitManualExecution(commandB);
+      expect(committedB.executionId).not.toBe(committedA.executionId);
+      const ledgerBefore = JSON.stringify(await store.load());
+
+      // Swapped-link simulation: submission A now points at execution B.
+      database.fault = (statement, rows) => (
+        statement.includes("FROM manual_execution_submissions")
+          ? rows.map((row) => ({ ...row, execution_id: committedB.executionId }))
+          : rows
+      );
+      await expect(store.commitManualExecution(commandA))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      await expect(store.loadManualExecutionCommitEvidence(commandA)).resolves.toBeNull();
+      database.fault = null;
+      expect(JSON.stringify(await store.load())).toBe(ledgerBefore);
+      expect(await count(database, "executions")).toBe(2);
+      expect(await count(database, "manual_execution_submissions")).toBe(2);
+
+      const retry = await store.commitManualExecution(commandA);
+      expect(retry).toMatchObject({
+        outcome: "duplicate",
+        executionId: committedA.executionId,
+      });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("never falls through to fresh creation when a committed submission loses its identity execution", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      const command = preparedManual("3");
+      await store.commitManualExecution(command);
+      const ledgerBefore = JSON.stringify(await store.load());
+      database.fault = (statement, rows) => (
+        statement.includes("SELECT id FROM executions") ? [] : rows
+      );
+      await expect(store.commitManualExecution(command))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      database.fault = null;
+      expect(JSON.stringify(await store.load())).toBe(ledgerBefore);
+      expect(await count(database, "executions")).toBe(1);
+      expect(await count(database, "manual_execution_submissions")).toBe(1);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("refuses to backfill exact evidence for an identity execution without a submission", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    await createHarness(deterministicRuntime(), database);
+    const store = new CountingSqliteStore(database, deterministicRuntime());
+    const application = new JournalApplication(store, "encrypted-device");
+    try {
+      const command = preparedManual("3");
+      const equivalent = preparedManual("3", { executedAt: "2026-07-01T09:30:00-04:00" });
+      // The same instant in another representation shares execution facts but
+      // never the lossless enteredAt/revision evidence.
+      expect(equivalent.occurredAtUs).toBe(command.occurredAtUs);
+      expect(equivalent.enteredAt).not.toBe(command.enteredAt);
+      expect(equivalent.revision).not.toBe(command.revision);
+      await store.commitManualExecution(command);
+      const submissionsBefore = await count(database, "manual_execution_submissions");
+
+      database.fault = (statement, rows) => (
+        statement.includes("FROM manual_execution_submissions") ? [] : rows
+      );
+      for (const candidate of [command, equivalent]) {
+        await expect(store.commitManualExecution(candidate))
+          .rejects.toBeInstanceOf(ManualExecutionExactEvidenceUnavailableError);
+      }
+      store.commitCalls = 0;
+      await expect(application.commitManualSafely(command))
+        .rejects.toBeInstanceOf(ManualExecutionCommitStatusUncertainError);
+      expect(store.commitCalls).toBe(1);
+      database.fault = null;
+      expect(await count(database, "manual_execution_submissions")).toBe(submissionsBefore);
+      expect(await count(database, "executions")).toBe(1);
+      const retry = await store.commitManualExecution(command);
+      expect(retry.outcome).toBe("duplicate");
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("commits a durable pending exact command and transitions pending replay exactly once", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      await store.commitManualExecution(preparedManual("1"));
+      // A durable pending exact command may complete fresh creation.
+      const pendingCommand = preparedManual("5", { symbol: "MSFT" });
+      await database.run(
+        `INSERT INTO manual_execution_submissions (
+          submission_id, workspace_id, revision_sha256, command_json,
+          state, created_at_ms
+        ) VALUES (?, ?, ?, ?, 'pending', ?)`,
+        [
+          pendingCommand.submissionId,
+          "workspace:primary",
+          pendingCommand.revision,
+          JSON.stringify(pendingCommand),
+          1_800_000_000_000,
+        ],
+      );
+      database.transitionUpdates = 0;
+      const committed = await store.commitManualExecution(pendingCommand);
+      expect(committed.outcome).toBe("committed");
+      expect(database.transitionUpdates).toBe(1);
+      expect(await count(database, "executions")).toBe(2);
+
+      // A pending replay against the existing exact identity proves facts
+      // first, then requires exactly one transition before duplicate.
+      database.fault = (statement, rows) => (
+        statement.includes("FROM manual_execution_submissions")
+          ? rows.map((row) => ({ ...row, state: "pending", execution_id: null }))
+          : rows
+      );
+      database.runFault = (statement, result) => (
+        statement.includes("SET state = 'committed'") ? { changes: 1 } : result
+      );
+      database.transitionUpdates = 0;
+      const replay = await store.commitManualExecution(pendingCommand);
+      expect(replay).toMatchObject({
+        outcome: "duplicate",
+        executionId: committed.executionId,
+      });
+      expect(database.transitionUpdates).toBe(1);
+
+      // A zero-row transition rolls back and never returns success.
+      database.runFault = null;
+      const ledgerBefore = JSON.stringify(await store.load());
+      await expect(store.commitManualExecution(pendingCommand))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      database.fault = null;
+      expect(JSON.stringify(await store.load())).toBe(ledgerBefore);
+      expect(await count(database, "executions")).toBe(2);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("binds zero-fee commands to the currency exponent and rejects fresh commits against a mismatch", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      const zeroFee = preparedManual("3", { fee: "0" });
+      await store.commitManualExecution(zeroFee);
+      database.fault = (statement, rows) => (
+        statement.includes("instrument_quote_currency_code")
+          ? rows.map((row) => ({ ...row, workspace_minor_unit_exponent: 0 }))
+          : rows
+      );
+      await expect(store.commitManualExecution(zeroFee))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      await expect(store.loadManualExecutionCommitEvidence(zeroFee)).resolves.toBeNull();
+      database.fault = null;
+      const retry = await store.commitManualExecution(zeroFee);
+      expect(retry.outcome).toBe("duplicate");
+
+      // Fresh creation validates the stored exponent instead of trusting
+      // ON CONFLICT DO NOTHING.
+      database.fault = (statement, rows) => (
+        statement.includes("SELECT minor_unit_exponent FROM currencies")
+          ? rows.map((row) => ({ ...row, minor_unit_exponent: 0 }))
+          : rows
+      );
+      const before = {
+        executions: await count(database, "executions"),
+        submissions: await count(database, "manual_execution_submissions"),
+      };
+      await expect(store.commitManualExecution(preparedManual("4", { symbol: "MSFT" })))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      expect(await count(database, "executions")).toBe(before.executions);
+      expect(await count(database, "manual_execution_submissions")).toBe(before.submissions);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("fails proof for noncanonical linked instruments while shadow rows cannot perturb coherent retry", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      const command = preparedManual("3");
+      const committed = await store.commitManualExecution(command);
+
+      // A linked manual stock/ETF instrument with derivative metadata never proves.
+      database.fault = (statement, rows) => (
+        statement.includes("instrument_quote_currency_code")
+          ? rows.map((row) => ({ ...row, expires_on: "2027-01-01" }))
+          : rows
+      );
+      await expect(store.loadManualExecutionCommitEvidence(command)).resolves.toBeNull();
+      await expect(store.commitManualExecution(command))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      database.fault = null;
+
+      // A schema-valid shadow instrument cannot perturb coherent retry or
+      // capture fresh canonical identity.
+      await database.run(
+        `INSERT INTO instruments (
+          id, workspace_id, symbol, asset_class, quote_currency_code,
+          multiplier_text, expires_on, created_at_ms
+        ) VALUES ('instrument:shadow', 'workspace:primary', 'AAPL', 'stock', 'USD', '1', '2027-01-01', 1)`,
+      );
+      const retry = await store.commitManualExecution(command);
+      expect(retry).toMatchObject({
+        outcome: "duplicate",
+        executionId: committed.executionId,
+      });
+      const canonicalInstrumentId = committed.ledger.executions[0]?.instrumentId;
+      const fresh = await store.commitManualExecution(preparedManual("4"));
+      expect(fresh.ledger.executions.at(-1)?.instrumentId).toBe(canonicalInstrumentId);
+      expect(fresh.ledger.instruments.map(({ id }) => id)).toContain("instrument:shadow");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("surfaces deterministic manual metadata conflicts after exactly one store call", async () => {
+    const accountHarness = await createHarness();
+    const accountStore = new CountingSqliteStore(accountHarness.database, deterministicRuntime());
+    const accountApplication = new JournalApplication(accountStore, "encrypted-device");
+    try {
+      await accountHarness.store.commitManualExecution(preparedManual("1", {
+        accountName: "Other brokerage",
+      }));
+      await accountHarness.database.run(
+        "INSERT INTO currencies (code, minor_unit_exponent, display_name)"
+          + " VALUES ('EUR', 2, 'EUR') ON CONFLICT(code) DO NOTHING",
+      );
+      await accountHarness.database.run(
+        `INSERT INTO accounts (
+          id, workspace_id, name, account_kind, base_currency_code, created_at_ms
+        ) VALUES ('account:shadow', 'workspace:primary', 'Main brokerage', 'brokerage', 'EUR', 1)`,
+      );
+      accountStore.commitCalls = 0;
+      await expect(accountApplication.commitManualSafely(preparedManual("3")))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      expect(accountStore.commitCalls).toBe(1);
+    } finally {
+      await accountApplication.close();
+    }
+
+    for (const metadata of [
+      { quoteCurrency: "EUR", multiplier: "1" },
+      { quoteCurrency: "USD", multiplier: "100" },
+    ] as const) {
+      const harness = await createHarness();
+      const countingStore = new CountingSqliteStore(harness.database, deterministicRuntime());
+      const application = new JournalApplication(countingStore, "encrypted-device");
+      try {
+        await harness.store.commitManualExecution(preparedManual("1"));
+        await harness.database.run(
+          "INSERT INTO currencies (code, minor_unit_exponent, display_name)"
+            + " VALUES ('EUR', 2, 'EUR') ON CONFLICT(code) DO NOTHING",
+        );
+        await harness.database.run(
+          `INSERT INTO instruments (
+            id, workspace_id, symbol, asset_class, quote_currency_code,
+            multiplier_text, created_at_ms
+          ) VALUES (?, 'workspace:primary', 'MSFT', 'stock', ?, ?, 1)`,
+          [
+            `instrument:shadow-${metadata.quoteCurrency}-${metadata.multiplier}`,
+            metadata.quoteCurrency,
+            metadata.multiplier,
+          ],
+        );
+        countingStore.commitCalls = 0;
+        await expect(application.commitManualSafely(preparedManual("3", { symbol: "MSFT" })))
+          .rejects.toBeInstanceOf(JournalManualExecutionError);
+        expect(countingStore.commitCalls).toBe(1);
+      } finally {
+        await application.close();
+      }
+    }
+  });
+
+  it("fails closed when another execution carries the manual stable source key", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const commandA = preparedManual("3");
+      const commandB = preparedManual("4", { symbol: "MSFT" });
+      await store.commitManualExecution(commandA);
+      const committedB = await store.commitManualExecution(commandB);
+      const retryControl = await store.commitManualExecution(commandA);
+      expect(retryControl.outcome).toBe("duplicate");
+      expect(await store.loadManualExecutionCommitEvidence(commandA)).not.toBeNull();
+
+      // Schema-valid: attach A's stable key to B's current version.
+      const headRows = await database.query<SqlRow>(
+        "SELECT execution_version_id FROM execution_heads WHERE execution_id = ?",
+        [committedB.executionId],
+      );
+      const versionBId = headRows[0]?.execution_version_id;
+      if (typeof versionBId !== "string") throw new Error("Expected B's current version.");
+      await database.run(
+        `INSERT INTO execution_sources (
+          id, execution_version_id, workspace_id, source_kind,
+          stable_source_key, source_payload_sha256, recorded_at_ms
+        ) VALUES ('source:shadow-a', ?, 'workspace:primary', 'manual', ?, ?, 1)`,
+        [versionBId, `manual:v1:${commandA.submissionId}`, "0".repeat(64)],
+      );
+
+      await expect(store.commitManualExecution(commandA))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      await expect(store.loadManualExecutionCommitEvidence(commandA)).resolves.toBeNull();
+      // B now carries two source rows on one execution: it also fails closed.
+      await expect(store.commitManualExecution(commandB))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      await expect(store.loadManualExecutionCommitEvidence(commandB)).resolves.toBeNull();
+      expect(await count(database, "executions")).toBe(2);
+      expect(await count(database, "manual_execution_submissions")).toBe(2);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("refuses creation when the stable key is owned without submission or identity", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    await createHarness(deterministicRuntime(), database);
+    const store = new CountingSqliteStore(database, deterministicRuntime());
+    const application = new JournalApplication(store, "encrypted-device");
+    try {
+      const command = preparedManual("3");
+      await store.commitManualExecution(command);
+      database.fault = (statement, rows) => {
+        if (statement.includes("FROM manual_execution_submissions")) return [];
+        if (statement.includes("SELECT id FROM executions")) return [];
+        return rows;
+      };
+      await expect(store.commitManualExecution(command))
+        .rejects.toBeInstanceOf(ManualExecutionExactEvidenceUnavailableError);
+      store.commitCalls = 0;
+      await expect(application.commitManualSafely(command))
+        .rejects.toBeInstanceOf(ManualExecutionCommitStatusUncertainError);
+      expect(store.commitCalls).toBe(1);
+      database.fault = null;
+      expect(await count(database, "executions")).toBe(1);
+      expect(await count(database, "manual_execution_submissions")).toBe(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("rejects a pending command whose stable key is already owned elsewhere", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      const command = preparedManual("3");
+      await store.commitManualExecution(command);
+      const ledgerBefore = JSON.stringify(await store.load());
+      database.fault = (statement, rows) => {
+        if (statement.includes("FROM manual_execution_submissions")) {
+          return rows.map((row) => ({ ...row, state: "pending", execution_id: null }));
+        }
+        if (statement.includes("SELECT id FROM executions")) return [];
+        return rows;
+      };
+      await expect(store.commitManualExecution(command))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      database.fault = null;
+      expect(JSON.stringify(await store.load())).toBe(ledgerBefore);
+      expect(await count(database, "executions")).toBe(1);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("fails closed on contradictory import or manual provenance attached to the execution", async () => {
+    for (const kind of ["import-source", "second-manual-key", "import-occurrence"] as const) {
+      const { database, store } = await createHarness();
+      try {
+        const command = preparedManual("3");
+        const committed = await store.commitManualExecution(command);
+        await store.commitCsvImport(preparedCsv());
+        const positive = await store.commitManualExecution(command);
+        expect(positive.outcome).toBe("duplicate");
+
+        const headRows = await database.query<SqlRow>(
+          "SELECT execution_version_id FROM execution_heads WHERE execution_id = ?",
+          [committed.executionId],
+        );
+        const versionId = headRows[0]?.execution_version_id;
+        const accountId = (await database.query<SqlRow>(
+          "SELECT account_id FROM executions WHERE id = ?",
+          [committed.executionId],
+        ))[0]?.account_id;
+        const importRow = (await database.query<SqlRow>(
+          "SELECT import_batch_id, import_source_row_id"
+            + " FROM import_execution_occurrences ORDER BY id LIMIT 1 OFFSET 1",
+        ))[0];
+        const importBatchId = importRow?.import_batch_id;
+        const importSourceRowId = importRow?.import_source_row_id;
+        if (
+          typeof versionId !== "string"
+          || typeof accountId !== "string"
+          || typeof importBatchId !== "string"
+          || typeof importSourceRowId !== "string"
+        ) {
+          throw new Error("Expected committed head, account, and import occurrence rows.");
+        }
+        if (kind === "import-source") {
+          await database.run(
+            `INSERT INTO execution_sources (
+              id, execution_version_id, workspace_id, source_kind, import_batch_id,
+              import_source_row_id, stable_source_key, source_payload_sha256, recorded_at_ms
+            ) VALUES ('source:shadow-import', ?, 'workspace:primary', 'import', ?, ?, 'import:shadow', ?, 1)`,
+            [versionId, importBatchId, importSourceRowId, "0".repeat(64)],
+          );
+        } else if (kind === "second-manual-key") {
+          await database.run(
+            `INSERT INTO execution_sources (
+              id, execution_version_id, workspace_id, source_kind,
+              stable_source_key, source_payload_sha256, recorded_at_ms
+            ) VALUES ('source:shadow-manual', ?, 'workspace:primary', 'manual', ?, ?, 1)`,
+            [versionId, `manual:v1:${"9".repeat(64)}`, "0".repeat(64)],
+          );
+        } else {
+          // A synthetic retained source row leaves its (batch, source row)
+          // pair free for the shadow ownership row.
+          const batchId = (await database.query<SqlRow>(
+            "SELECT id FROM import_batches ORDER BY id LIMIT 1",
+          ))[0]?.id;
+          if (typeof batchId !== "string") throw new Error("Expected an import batch.");
+          await database.run(
+            `INSERT INTO import_source_rows (
+              id, batch_id, row_ordinal, source_text, normalized_row_json, row_sha256
+            ) VALUES ('source-row:shadow', ?, 99, 'shadow', '{"skipped":true}', ?)`,
+            [batchId, "0".repeat(64)],
+          );
+          await database.run(
+            `INSERT INTO import_execution_occurrences (
+              id, import_batch_id, import_source_row_id, workspace_id, account_id,
+              execution_id, execution_version_id, occurrence_kind, recorded_at_ms
+            ) VALUES ('occurrence:shadow', ?, 'source-row:shadow', 'workspace:primary', ?, ?, ?, 'duplicate', 1)`,
+            [
+              batchId,
+              accountId,
+              committed.executionId,
+              versionId,
+            ],
+          );
+        }
+        await expect(store.commitManualExecution(command), kind)
+          .rejects.toBeInstanceOf(JournalManualExecutionError);
+        await expect(store.loadManualExecutionCommitEvidence(command), kind)
+          .resolves.toBeNull();
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("fails closed on archived linked account and rejects archived-name fresh creation deterministically", async () => {
+    const linked = await createHarness();
+    try {
+      const command = preparedManual("3");
+      await linked.store.commitManualExecution(command);
+      await linked.database.run(
+        "UPDATE accounts SET archived_at_ms = 2000000000000 WHERE workspace_id = 'workspace:primary'",
+      );
+      await expect(linked.store.commitManualExecution(command))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      await expect(linked.store.loadManualExecutionCommitEvidence(command)).resolves.toBeNull();
+    } finally {
+      await linked.store.close();
+    }
+
+    const fresh = await createHarness();
+    const countingStore = new CountingSqliteStore(fresh.database, deterministicRuntime());
+    const application = new JournalApplication(countingStore, "encrypted-device");
+    try {
+      await fresh.store.commitManualExecution(preparedManual("1"));
+      await fresh.database.run(
+        "UPDATE accounts SET archived_at_ms = 2000000000000 WHERE workspace_id = 'workspace:primary'",
+      );
+      const before = {
+        accounts: await count(fresh.database, "accounts"),
+        executions: await count(fresh.database, "executions"),
+      };
+      countingStore.commitCalls = 0;
+      await expect(application.commitManualSafely(preparedManual("3", { symbol: "MSFT" })))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      expect(countingStore.commitCalls).toBe(1);
+      expect(await count(fresh.database, "accounts")).toBe(before.accounts);
+      expect(await count(fresh.database, "executions")).toBe(before.executions);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("fails closed on archived workspace for linked retry and fresh creation", async () => {
+    const linked = await createHarness();
+    try {
+      const command = preparedManual("3");
+      await linked.store.commitManualExecution(command);
+      await linked.database.run(
+        "UPDATE workspaces SET archived_at_ms = 2000000000000 WHERE id = 'workspace:primary'",
+      );
+      await expect(linked.store.commitManualExecution(command))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      await expect(linked.store.loadManualExecutionCommitEvidence(command)).resolves.toBeNull();
+    } finally {
+      await linked.store.close();
+    }
+
+    const fresh = await createHarness();
+    const countingStore = new CountingSqliteStore(fresh.database, deterministicRuntime());
+    const application = new JournalApplication(countingStore, "encrypted-device");
+    try {
+      await fresh.store.commitManualExecution(preparedManual("1"));
+      await fresh.database.run(
+        "UPDATE workspaces SET archived_at_ms = 2000000000000 WHERE id = 'workspace:primary'",
+      );
+      const currenciesBefore = await count(fresh.database, "currencies");
+      countingStore.commitCalls = 0;
+      await expect(application.commitManualSafely(preparedManual("3", {
+        defaultCurrency: "EUR",
+        symbol: "MSFT",
+      }))).rejects.toBeInstanceOf(JournalManualExecutionError);
+      expect(countingStore.commitCalls).toBe(1);
+      // The currency upsert rolled back with the rejected transaction.
+      expect(await count(fresh.database, "currencies")).toBe(currenciesBefore);
+      expect(await count(fresh.database, "executions")).toBe(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("surfaces a deterministic typed conflict for an empty-expiry canonical-slot collision", async () => {
+    const harness = await createHarness();
+    const countingStore = new CountingSqliteStore(harness.database, deterministicRuntime());
+    const application = new JournalApplication(countingStore, "encrypted-device");
+    try {
+      await harness.store.commitManualExecution(preparedManual("1"));
+      // Schema-valid empty-string expiry occupies the COALESCE uniqueness slot.
+      await harness.database.run(
+        `INSERT INTO instruments (
+          id, workspace_id, symbol, asset_class, quote_currency_code,
+          multiplier_text, expires_on, created_at_ms
+        ) VALUES ('instrument:empty-expiry', 'workspace:primary', 'MSFT', 'stock', 'USD', '1', '', 1)`,
+      );
+      countingStore.commitCalls = 0;
+      await expect(application.commitManualSafely(preparedManual("3", { symbol: "MSFT" })))
+        .rejects.toBeInstanceOf(JournalManualExecutionError);
+      expect(countingStore.commitCalls).toBe(1);
+      expect(await count(harness.database, "instruments")).toBe(2);
+      expect(await count(harness.database, "executions")).toBe(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("treats malformed proof columns as bridge failures, never as proof", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      const command = preparedManual("3");
+      await store.commitManualExecution(command);
+      database.fault = (statement, rows) => (
+        statement.includes("instrument_quote_currency_code")
+          ? rows.map(({ workspace_archived_at_ms: _ignored, ...rest }) => rest)
+          : rows
+      );
+      await expect(store.commitManualExecution(command))
+        .rejects.toThrow(/malformed proof row/);
+      await expect(store.commitManualExecution(command))
+        .rejects.not.toBeInstanceOf(JournalManualExecutionError);
+      await expect(store.loadManualExecutionCommitEvidence(command))
+        .rejects.toThrow(/malformed proof row/);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("treats omitted or wrong-typed nullable proof columns as generic bridge failures", async () => {
+    for (const column of ["expires_on", "strike_price_text", "option_right"] as const) {
+      const SQL = await sqlJs;
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      try {
+        const command = preparedManual("3");
+        await store.commitManualExecution(command);
+        const ledgerBefore = JSON.stringify(await store.load());
+        database.fault = (statement, rows) => (
+          statement.includes("instrument_quote_currency_code")
+            ? rows.map(({ [column]: _ignored, ...rest }) => rest)
+            : rows
+        );
+        await expect(store.commitManualExecution(command), column)
+          .rejects.toThrow(/malformed proof row/);
+        await expect(store.commitManualExecution(command), column)
+          .rejects.not.toBeInstanceOf(JournalManualExecutionError);
+        await expect(store.loadManualExecutionCommitEvidence(command), column)
+          .rejects.toThrow(/malformed proof row/);
+        database.fault = null;
+        expect(JSON.stringify(await store.load()), column).toBe(ledgerBefore);
+        const control = await store.commitManualExecution(command);
+        expect(control.outcome, `${column} positive control`).toBe("duplicate");
+      } finally {
+        await store.close();
+      }
+    }
+
+    // Present-undefined and wrong-typed nullable TEXT results are also generic.
+    for (const faultValue of [undefined, 42] as const) {
+      const SQL = await sqlJs;
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      const { store } = await createHarness(deterministicRuntime(), database);
+      try {
+        const command = preparedManual("3");
+        await store.commitManualExecution(command);
+        database.fault = (statement, rows) => (
+          statement.includes("instrument_quote_currency_code")
+            ? rows.map((row) => ({ ...row, option_right: faultValue }))
+            : rows
+        );
+        await expect(store.commitManualExecution(command))
+          .rejects.not.toBeInstanceOf(JournalManualExecutionError);
+        await expect(store.loadManualExecutionCommitEvidence(command))
+          .rejects.toThrow();
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it("takes the generic uncertainty path when ensure archive columns are missing or wrong-typed", async () => {
+    for (const target of ["workspaces", "accounts"] as const) {
+      const SQL = await sqlJs;
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      await createHarness(deterministicRuntime(), database);
+      const store = new CountingSqliteStore(database, deterministicRuntime());
+      const application = new JournalApplication(store, "encrypted-device");
+      try {
+        await store.commitManualExecution(preparedManual("1"));
+        const before = {
+          executions: await count(database, "executions"),
+          submissions: await count(database, "manual_execution_submissions"),
+          currencies: await count(database, "currencies"),
+          accounts: await count(database, "accounts"),
+        };
+        const marker = target === "workspaces"
+          ? "FROM workspaces WHERE id"
+          : "FROM accounts WHERE workspace_id";
+        database.fault = (statement, rows) => (
+          statement.includes(marker)
+            ? rows.map(({ archived_at_ms: _ignored, ...rest }) => rest)
+            : rows
+        );
+        store.commitCalls = 0;
+        await expect(application.commitManualSafely(preparedManual("3", { symbol: "MSFT" })), target)
+          .rejects.toBeInstanceOf(ManualExecutionCommitStatusUncertainError);
+        expect(store.commitCalls, target).toBe(2);
+        expect(await count(database, "executions"), target).toBe(before.executions);
+        expect(await count(database, "manual_execution_submissions"), target)
+          .toBe(before.submissions);
+        expect(await count(database, "currencies"), target).toBe(before.currencies);
+        expect(await count(database, "accounts"), target).toBe(before.accounts);
+      } finally {
+        await application.close();
+      }
+    }
+
+    // A wrong-typed archive value stays generic, never a deterministic conflict.
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    await createHarness(deterministicRuntime(), database);
+    const store = new CountingSqliteStore(database, deterministicRuntime());
+    const application = new JournalApplication(store, "encrypted-device");
+    try {
+      await store.commitManualExecution(preparedManual("1"));
+      database.fault = (statement, rows) => (
+        statement.includes("FROM workspaces WHERE id")
+          ? rows.map((row) => ({ ...row, archived_at_ms: "archived" }))
+          : rows
+      );
+      store.commitCalls = 0;
+      await expect(application.commitManualSafely(preparedManual("3", { symbol: "MSFT" })))
+        .rejects.toBeInstanceOf(ManualExecutionCommitStatusUncertainError);
+      expect(store.commitCalls).toBe(2);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("treats a malformed pending submission link as generic failure, never write authority", async () => {
+    for (const mode of ["omit", "undefined", "wrong-type"] as const) {
+      const SQL = await sqlJs;
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      await createHarness(deterministicRuntime(), database);
+      const store = new CountingSqliteStore(database, deterministicRuntime());
+      const application = new JournalApplication(store, "encrypted-device");
+      try {
+        await store.commitManualExecution(preparedManual("1"));
+        const pendingCommand = preparedManual("3", { symbol: "MSFT" });
+        await database.run(
+          `INSERT INTO manual_execution_submissions (
+            submission_id, workspace_id, revision_sha256, command_json,
+            state, created_at_ms
+          ) VALUES (?, ?, ?, ?, 'pending', ?)`,
+          [
+            pendingCommand.submissionId,
+            "workspace:primary",
+            pendingCommand.revision,
+            JSON.stringify(pendingCommand),
+            1_800_000_000_000,
+          ],
+        );
+        const before = {
+          executions: await count(database, "executions"),
+          versions: await count(database, "execution_versions"),
+          sources: await count(database, "execution_sources"),
+          instruments: await count(database, "instruments"),
+          submissions: await count(database, "manual_execution_submissions"),
+          currencies: await count(database, "currencies"),
+          accounts: await count(database, "accounts"),
+          ledger: JSON.stringify(await store.load()),
+        };
+        database.fault = (statement, rows) => {
+          if (!statement.includes("FROM manual_execution_submissions")) return rows;
+          if (mode === "omit") return rows.map(({ execution_id: _ignored, ...rest }) => rest);
+          if (mode === "undefined") return rows.map((row) => ({ ...row, execution_id: undefined }));
+          return rows.map((row) => ({ ...row, execution_id: 42 }));
+        };
+
+        await expect(store.commitManualExecution(pendingCommand), mode)
+          .rejects.toThrow();
+        await expect(store.commitManualExecution(pendingCommand), mode)
+          .rejects.not.toBeInstanceOf(JournalManualExecutionError);
+        store.commitCalls = 0;
+        await expect(application.commitManualSafely(pendingCommand), mode)
+          .rejects.toBeInstanceOf(ManualExecutionCommitStatusUncertainError);
+        expect(store.commitCalls, mode).toBe(2);
+        await expect(store.loadManualExecutionCommitEvidence(pendingCommand), mode)
+          .rejects.toThrow();
+
+        database.fault = null;
+        expect(await count(database, "executions"), mode).toBe(before.executions);
+        expect(await count(database, "execution_versions"), mode).toBe(before.versions);
+        expect(await count(database, "execution_sources"), mode).toBe(before.sources);
+        expect(await count(database, "instruments"), mode).toBe(before.instruments);
+        expect(await count(database, "manual_execution_submissions"), mode)
+          .toBe(before.submissions);
+        expect(await count(database, "currencies"), mode).toBe(before.currencies);
+        expect(await count(database, "accounts"), mode).toBe(before.accounts);
+        expect(JSON.stringify(await store.load()), mode).toBe(before.ledger);
+
+        // Real SQL NULL pending link still performs the exact creation.
+        const committed = await store.commitManualExecution(pendingCommand);
+        expect(committed.outcome, `${mode} pending control`).toBe("committed");
+      } finally {
+        await application.close();
+      }
+    }
+  });
+
+  it("treats a malformed committed submission link as generic failure, never deterministic", async () => {
+    for (const mode of ["omit", "undefined"] as const) {
+      const SQL = await sqlJs;
+      const database = new FaultedQueryDatabase(new SQL.Database());
+      await createHarness(deterministicRuntime(), database);
+      const store = new CountingSqliteStore(database, deterministicRuntime());
+      const application = new JournalApplication(store, "encrypted-device");
+      try {
+        const command = preparedManual("3");
+        await store.commitManualExecution(command);
+        const ledgerBefore = JSON.stringify(await store.load());
+        database.fault = (statement, rows) => {
+          if (!statement.includes("FROM manual_execution_submissions")) return rows;
+          if (mode === "omit") return rows.map(({ execution_id: _ignored, ...rest }) => rest);
+          return rows.map((row) => ({ ...row, execution_id: undefined }));
+        };
+
+        await expect(store.commitManualExecution(command), mode)
+          .rejects.toThrow();
+        await expect(store.commitManualExecution(command), mode)
+          .rejects.not.toBeInstanceOf(JournalManualExecutionError);
+        store.commitCalls = 0;
+        await expect(application.commitManualSafely(command), mode)
+          .rejects.toBeInstanceOf(ManualExecutionCommitStatusUncertainError);
+        expect(store.commitCalls, mode).toBe(2);
+        await expect(store.loadManualExecutionCommitEvidence(command), mode)
+          .rejects.toThrow();
+
+        database.fault = null;
+        expect(JSON.stringify(await store.load()), mode).toBe(ledgerBefore);
+        const retry = await store.commitManualExecution(command);
+        expect(retry.outcome, `${mode} committed control`).toBe("duplicate");
+      } finally {
+        await application.close();
+      }
+    }
+  });
+
+  it("keeps ordinary CSV import behavior when archive columns are absent from bridge rows", async () => {
+    const SQL = await sqlJs;
+    const database = new FaultedQueryDatabase(new SQL.Database());
+    const { store } = await createHarness(deterministicRuntime(), database);
+    try {
+      database.fault = (statement, rows) => (
+        (
+          statement.includes("FROM workspaces WHERE id")
+          || statement.includes("FROM accounts WHERE workspace_id")
+        )
+          ? rows.map(({ archived_at_ms: _ignored, ...rest }) => rest)
+          : rows
+      );
+      const imported = await store.commitCsvImport(preparedCsv());
+      expect(imported.outcome).toBe("committed");
+      database.fault = null;
+      const replay = await store.commitCsvImport(preparedCsv());
+      expect(replay.outcome).toBe("duplicate");
+    } finally {
+      await store.close();
     }
   });
 

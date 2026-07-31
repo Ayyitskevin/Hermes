@@ -210,6 +210,16 @@ export interface ManualExecutionCommitResult {
   readonly ledger: JournalLedgerSnapshot;
 }
 
+/**
+ * Read-only exact proof that one frozen prepared manual command committed.
+ * Returned only when the store holds the exact submission ID, exact revision,
+ * and exact canonical command for an active owned execution.
+ */
+export interface ManualExecutionCommitEvidence {
+  readonly executionId: string;
+  readonly ledger: JournalLedgerSnapshot;
+}
+
 export interface TradeReviewCommitResult {
   readonly outcome: "committed" | "duplicate";
   readonly reviewIds: readonly string[];
@@ -257,6 +267,20 @@ export class JournalManualExecutionError extends Error {
   constructor(readonly conflict: ManualExecutionConflict) {
     super(conflict.message);
     this.name = "JournalManualExecutionError";
+  }
+}
+
+/**
+ * The submission is known but predates exact recovery evidence: a legacy
+ * revision-free record can never prove or disprove this exact prepared
+ * command. It is never backfilled and never returns duplicate success.
+ */
+export class ManualExecutionExactEvidenceUnavailableError extends Error {
+  constructor() {
+    super(
+      "This manual submission predates exact recovery evidence, so Hermes cannot confirm whether this exact save committed.",
+    );
+    this.name = "ManualExecutionExactEvidenceUnavailableError";
   }
 }
 
@@ -344,6 +368,15 @@ export interface JournalStore {
   commitUserDataRestore(command: PreparedJournalRestore): Promise<JournalRestoreCommitResult>;
   commitCsvImport(command: PreparedCsvImport): Promise<CsvImportCommitResult>;
   commitManualExecution(command: PreparedManualExecution): Promise<ManualExecutionCommitResult>;
+  /**
+   * Read-only exact-evidence lookup for one frozen prepared command. Returns
+   * null when no exact committed evidence exists (absent, legacy revision-free,
+   * pending, or inactive); a stored command that conflicts with the prepared
+   * revision is a deterministic JournalManualExecutionError, never a success.
+   */
+  loadManualExecutionCommitEvidence(
+    command: PreparedManualExecution,
+  ): Promise<ManualExecutionCommitEvidence | null>;
   commitTradeReviews(command: PreparedTradeReviewBatch): Promise<TradeReviewCommitResult>;
   commitDailyJournalEntry(command: PreparedDailyJournalEntry): Promise<DailyJournalCommitResult>;
   commitPlaybookDefinition(

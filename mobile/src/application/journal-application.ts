@@ -9,6 +9,7 @@ import type {
   JournalRestoreCommitResult,
   JournalStore,
   JournalTradeReviewRecord,
+  ManualExecutionCommitEvidence,
   ManualExecutionCommitResult,
   PlaybookDefinitionCommitResult,
   PreparedCsvImport,
@@ -18,9 +19,11 @@ import type {
 } from "./journal-store";
 import {
   JournalDailyEntryError,
+  JournalManualExecutionError,
   JournalPlaybookDefinitionError,
   JournalRestoreError,
   JournalTradeReviewError,
+  ManualExecutionExactEvidenceUnavailableError,
 } from "./journal-store";
 import type { JournalExportArtifact } from "./journal-archive";
 import type { PreparedJournalRestore } from "./journal-restore";
@@ -235,25 +238,33 @@ export class JournalApplication {
       try {
         return await this.commitManual(prepared);
       } catch (error) {
+        // A deterministic conflict is proven, never ambiguous: it escapes after
+        // exactly one store call and is never retried or converted to success.
+        if (error instanceof JournalManualExecutionError) throw error;
+        // A legacy revision-free record is a known condition: it can never
+        // prove this exact command, so it becomes typed uncertainty at once.
+        if (error instanceof ManualExecutionExactEvidenceUnavailableError) {
+          throw new ManualExecutionCommitStatusUncertainError(error);
+        }
         lastError = error;
       }
     }
+    let evidence: ManualExecutionCommitEvidence | null;
     try {
-      const recoverable = await this.loadRecoverableManualExecutions();
-      const recovered = recoverable.find((item) => item.submissionId === prepared.submissionId);
-      if (recovered !== undefined) {
-        const ledger = await this.store.load();
-        this.viewMode = "local";
-        return {
-          outcome: "duplicate",
-          executionId: recovered.executionId,
-          ledger,
-        };
-      }
+      evidence = await this.store.loadManualExecutionCommitEvidence(prepared);
     } catch (error) {
+      if (error instanceof JournalManualExecutionError) throw error;
       throw new ManualExecutionCommitStatusUncertainError(error);
     }
-    throw lastError;
+    if (evidence === null) {
+      throw new ManualExecutionCommitStatusUncertainError(lastError);
+    }
+    this.viewMode = "local";
+    return {
+      outcome: "duplicate",
+      executionId: evidence.executionId,
+      ledger: evidence.ledger,
+    };
   }
 
   async loadPlaybookLibrary(): Promise<readonly JournalPlaybookDefinitionRecord[]> {

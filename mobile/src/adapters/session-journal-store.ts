@@ -15,6 +15,7 @@ import type {
   JournalStore,
   JournalTradeReviewRecord,
   JournalWorkspaceRecord,
+  ManualExecutionCommitEvidence,
   ManualExecutionCommitResult,
   PreparedCsvImport,
   PreparedTradeReviewBatch,
@@ -29,6 +30,7 @@ import {
   JournalPlaybookDefinitionError,
   JournalRestoreError,
   JournalTradeReviewError,
+  ManualExecutionExactEvidenceUnavailableError,
 } from "../application/journal-store";
 import {
   createJournalExportArtifact,
@@ -37,6 +39,7 @@ import {
   type JournalExportArtifact,
 } from "../application/journal-archive";
 import {
+  manualExecutionSourcePayloadHash,
   type PreparedManualExecution,
   verifyPreparedManualExecution,
 } from "../application/prepare-manual-execution";
@@ -97,8 +100,12 @@ interface SessionExecution extends LedgerExecution {
 
 interface SessionManualSubmission extends UnacknowledgedManualExecution {
   acknowledged: boolean;
-  /** Exact prepared-command revision; null until exact recovery evidence ships. */
+  /**
+   * Exact prepared-command evidence recorded at commit. Both fields are null
+   * for legacy records; a legacy record is never upgraded after the fact.
+   */
   revision: string | null;
+  command: PreparedManualExecution | null;
 }
 
 interface SessionReviewSubmission {
@@ -140,6 +147,34 @@ function normalizedName(value: string): string {
 
 function stableCompare(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/**
+ * Order-independent exact equality for frozen prepared commands. Restored
+ * payloads pass through key-sorting canonical JSON, so property insertion
+ * order is not evidence; every bound field, including the revision, is.
+ */
+function samePreparedManualExecution(
+  left: PreparedManualExecution,
+  right: PreparedManualExecution,
+): boolean {
+  return left.submissionId === right.submissionId
+    && left.accountName === right.accountName
+    && left.timeZone === right.timeZone
+    && left.defaultCurrency === right.defaultCurrency
+    && left.symbol === right.symbol
+    && left.assetClass === right.assetClass
+    && left.side === right.side
+    && left.positionEffect === right.positionEffect
+    && left.quantity === right.quantity
+    && left.price === right.price
+    && left.fee === right.fee
+    && left.feeMinor === right.feeMinor
+    && left.minorUnit === right.minorUnit
+    && left.enteredAt === right.enteredAt
+    && left.executedAt === right.executedAt
+    && left.occurredAtUs === right.occurredAtUs
+    && left.revision === right.revision;
 }
 
 function tradeSubjectsForProjection(
@@ -908,23 +943,31 @@ export class SessionJournalStore implements JournalStore {
     }
 
     const sourceIdentity = `manual:v1:${verified.submissionId}`;
-    const payloadHash = sha256Hex(JSON.stringify({
-      accountId: account.id,
-      instrumentId: instrument.id,
-      symbol: verified.symbol,
-      assetClass: verified.assetClass,
-      side: verified.side,
-      positionEffect: verified.positionEffect,
-      quantity: verified.quantity,
-      price: verified.price,
-      fee: verified.fee,
-      currency: verified.defaultCurrency,
-      occurredAtUs: verified.occurredAtUs,
-    }));
+    const payloadHash = manualExecutionSourcePayloadHash(verified, account.id, instrument.id);
+    // An equivalent execution payload is not exact proof: the frozen command
+    // binds enteredAt/timeZone detail the execution row cannot reconstruct.
+    const recordedSubmission = this.manualSubmissions.get(verified.submissionId);
+    if (recordedSubmission !== undefined) {
+      if (recordedSubmission.revision === null || recordedSubmission.command === null) {
+        throw new ManualExecutionExactEvidenceUnavailableError();
+      }
+      if (
+        recordedSubmission.revision !== verified.revision
+        || !samePreparedManualExecution(recordedSubmission.command, verified)
+      ) {
+        throw new JournalManualExecutionError({
+          code: "submission_changed",
+          message: "This manual submission was already saved with different reviewed values.",
+        });
+      }
+    }
     const existing = this.executions.find((execution) => (
       execution.sourceIdentity === sourceIdentity
     )) ?? this.inactiveExecutions.get(sourceIdentity);
     if (existing !== undefined) {
+      if (recordedSubmission === undefined) {
+        throw new Error("A committed manual execution lost its submission record.");
+      }
       if (existing.payloadHash !== payloadHash) {
         throw new JournalManualExecutionError({
           code: "execution_changed",
@@ -962,7 +1005,16 @@ export class SessionJournalStore implements JournalStore {
       payloadHash,
       receiptIds: [],
     }];
-    normalizeTrades(nextExecutions);
+    // A normalization rejection is a deterministic property of the exact
+    // command and ledger, never a retryable transport failure.
+    try {
+      normalizeTrades(nextExecutions);
+    } catch (error) {
+      throw new JournalManualExecutionError({
+        code: "execution_changed",
+        message: error instanceof Error ? error.message : "The manual execution is invalid.",
+      });
+    }
     this.workspace = nextWorkspace;
     this.accounts = nextAccounts;
     this.instruments = nextInstruments;
@@ -978,13 +1030,55 @@ export class SessionJournalStore implements JournalStore {
       symbol: verified.symbol,
       side: verified.side,
       acknowledged: false,
-      revision: null,
+      revision: verified.revision,
+      command: verified,
     });
     return {
       outcome: "committed",
       executionId,
       ledger: await this.load(),
     };
+  }
+
+  async loadManualExecutionCommitEvidence(
+    command: PreparedManualExecution,
+  ): Promise<ManualExecutionCommitEvidence | null> {
+    this.assertOpen();
+    const verified = verifyPreparedManualExecution(command);
+    const submission = this.manualSubmissions.get(verified.submissionId);
+    if (submission === undefined) return null;
+    // Legacy revision-free evidence is never proof of this exact command.
+    if (submission.revision === null || submission.command === null) return null;
+    if (
+      submission.revision !== verified.revision
+      || !samePreparedManualExecution(submission.command, verified)
+    ) {
+      throw new JournalManualExecutionError({
+        code: "submission_changed",
+        message: "This manual submission was already saved with different reviewed values.",
+      });
+    }
+    const execution = this.executions.find((candidate) => (
+      candidate.id === submission.executionId
+    ));
+    const instrument = execution === undefined
+      ? undefined
+      : this.instruments.find((candidate) => candidate.id === execution.instrumentId);
+    if (
+      execution === undefined
+      || instrument === undefined
+      || execution.sourceIdentity !== `manual:v1:${verified.submissionId}`
+      || instrument.multiplier !== "1"
+      || execution.multiplier !== "1"
+      || execution.payloadHash !== manualExecutionSourcePayloadHash(
+        verified,
+        execution.accountId,
+        execution.instrumentId,
+      )
+    ) {
+      return null;
+    }
+    return { executionId: execution.id, ledger: await this.load() };
   }
 
   async commitTradeReviews(command: PreparedTradeReviewBatch): Promise<TradeReviewCommitResult> {
@@ -1493,7 +1587,7 @@ export class SessionJournalStore implements JournalStore {
     this.assertOpen();
     return [...this.manualSubmissions.values()]
       .filter((submission) => !submission.acknowledged)
-      .map(({ acknowledged: _acknowledged, revision: _revision, ...submission }) => submission);
+      .map(({ acknowledged: _acknowledged, revision: _revision, command: _command, ...submission }) => submission);
   }
 
   async acknowledgeManualExecution(submissionId: string): Promise<void> {
