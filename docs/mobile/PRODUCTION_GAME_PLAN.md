@@ -47,10 +47,10 @@ Privacy and lower cost support this loop; they are not the moat.
 | GitHub release state | `origin/main` is `f7e29292161676605ef151d0ef066fba4c720c37`; hosted CI run `30183302962` passed. There are no releases, tags, or open issues. | Treat `main` as shipped source, not as a released app. |
 | Pending reviewed work | Local branch `codex/hermes-beta-readiness` adds `6b22526` (reflection-aware closeout) and `7cf19fa` (process-only Weekly Review), 4,984 insertions across 32 files. It is not on GitHub. | Preserve it, but do not call it shipped. Reconcile it only after scope and bundle review. |
 | Linux/browser verification | At `7cf19fa`: TypeScript passed; boundary 2/2; integrity 130/130; unit 986/986; Playwright 150/150; production dependency audit clean; iOS copy verifier 8/8. | Strong deterministic/browser evidence. |
-| CI and dependency posture | The comment-triggered OpenCode workflow grants OIDC write access and passes an API key to a mutable `@latest` action. The full developer-tool audit also has fixable high/moderate transitive findings even though the production-only audit is clean. | Release blocker; change the secret boundary only with explicit owner approval. |
+| CI and dependency posture | The comment-triggered OpenCode workflow permits the job to request a GitHub OIDC JWT and passes an API key to a mutable `@latest` action. It has no trusted-caller check. The full developer-tool audit also has fixable high/moderate transitive findings even though the production-only audit is clean. | Release blocker; change the secret boundary only with explicit owner approval. |
 | Bundle | Largest pending app chunk is 486,612 of the 500,000-byte contract. | Restore headroom before more feature UI. |
 | Native iOS | CocoaPods lock/workspace, Xcode build, Simulator, physical iPhone, SQLCipher/Keychain runtime, Files, lifecycle, VoiceOver, Dynamic Type, and native restore are NOT RUN. | Primary release blocker. |
-| Data ownership and recovery | Export is unencrypted JSON; restore is empty-journal-only; attachment catalog is empty; Delete All Data is unavailable. CSV commit/rollback paths do not yet provide exact receipts for every response-loss retry, and browser manual-entry retry parity omits reviewed raw fields from its dedupe hash. | Paid-Core promise is incomplete; resolve before native beta. |
+| Data ownership and recovery | Export is unencrypted JSON; restore is empty-journal-only; attachment catalog is empty; Delete All Data is unavailable. CSV commit/rollback paths do not yet prove every response-loss retry. Manual safe recovery can also convert a deterministic changed-command conflict into duplicate success because its recovery evidence is not revision-bound. | Paid-Core promise is incomplete; resolve the response-loss defects in M0 and the ownership surface before native beta. |
 | Native dependency surface | The pinned SQLite plugin exposes an unused native HTTP download bridge and database-path output. | Remove, wrap, or explicitly accept only after binary/device evidence. |
 | Release package | Working name and bundle ID are provisional; icons are generated; app privacy file, reviewed Pod lock/workspace, support/privacy URLs, App Store metadata, and TestFlight evidence are absent. | App Store blocker. |
 | Business | The repository is public and MIT licensed. The proposed one-time Core and `$9.99` amount are unapproved hypotheses. | Owner must decide the IP and revenue model before commercial launch. |
@@ -144,11 +144,14 @@ No App Store record or build upload should use the provisional identity.
 ### D5 — CI secret and supply-chain remediation
 
 The existing comment-triggered workflow combines a mutable third-party action,
-OIDC write permission, and an API secret. Changing this boundary is
-security-sensitive. The owner must explicitly approve a narrowly scoped M0
-change that pins reviewed action commits, restricts trusted callers, minimizes
-permissions and secret exposure, and fixes the full developer-tool audit. Do
-not rotate, revoke, or expose any credential in repository output.
+an API secret, permission to request a GitHub OIDC JWT, and no trusted-caller
+check. The OIDC permission is not itself cloud-resource write authority; the
+external token-exchange trust policy is not evidenced here. Changing this
+boundary is security-sensitive. The owner must explicitly approve a narrowly
+scoped disposition of `remove from the default branch` or `retain for a separate
+security design`. Ordinary CI action pins and a lockfile-only developer-audit
+repair remain normal, reversible M0 maintenance. Do not rotate, revoke, or
+expose any credential in repository output.
 
 ## Delivery sequence
 
@@ -170,8 +173,9 @@ not rotate, revoke, or expose any credential in repository output.
      habit loop;
    - retain Weekly Review only if it becomes a clear, Dashboard-reachable
      process observation rather than another report the user must interpret.
-3. Split/lazy-load report and recovery UI so the startup path is not pinned near
-   the 500,000-byte ceiling. Preserve the no-network boundary and exact tests.
+3. Add an eager, route-oriented Rollup split so no emitted JavaScript chunk is
+   pinned near the 500,000-byte ceiling. Preserve first-use offline Reports;
+   runtime lazy loading waits for an explicit offline-cache design.
 4. Reduce central ownership in `mobile/src/ui/app.ts` and
    `mobile/src/adapters/sqlite/sqlite-journal-store.ts` only along feature
    boundaries required by this work; do not rewrite the ledger or adopt a new UI
@@ -183,12 +187,13 @@ not rotate, revoke, or expose any credential in repository output.
 7. Add dependency-update ownership and decide whether a repository ruleset
    should require the existing CI while preserving the fleet’s approved direct-
    main workflow.
-8. With D5 approval, replace mutable CI action references with reviewed commit
-   pins, restrict the comment-triggered lane to trusted actors, minimize OIDC and
-   secret permissions, and clear the fixable full developer-tool audit findings.
-9. Reproduce the browser manual-entry retry parity defect, include all reviewed
-   revision fields in the deterministic identity contract, and add a regression
-   test before carrying the path into the native candidate.
+8. Pin the ordinary CI actions and clear the fixable full developer-tool audit
+   findings. For D5, remove the OpenCode lane from the default branch or hold it
+   for a separate security design; its outer action pin is insufficient because
+   the pinned composite still downloads mutable nested code.
+9. Repair manual, CSV-commit, and CSV-rollback response-loss recovery against
+   exact immutable operation identities before carrying those paths into the
+   native candidate.
 
 Exit criteria:
 
@@ -197,8 +202,8 @@ Exit criteria:
 - pending product code passes the full Linux gate and hosted CI at its exact SHA;
 - production and developer-tool dependency audits pass, and the approved CI
   secret boundary is reproducible from pinned sources;
-- the startup app chunk is comfortably below its hard ceiling, with the chosen
-  target and rationale recorded;
+- every emitted JavaScript chunk is at most 300,000 raw bytes, while first-use
+  offline Reports and the total eager-load behavior remain unchanged;
 - no release claim depends on browser-only evidence.
 
 ## M1 — native truth
@@ -382,6 +387,7 @@ Repository:
 - [Local ledger contract](LOCAL_LEDGER.md)
 - [Mac/iPhone acceptance handoff](MAC_HANDOFF.md)
 - [Competitive analysis](COMPETITIVE_ANALYSIS.md)
+- [M0 execution packet](M0_EXECUTION_PACKET.md)
 
 Current external requirements and market evidence:
 
@@ -406,11 +412,12 @@ Current external requirements and market evidence:
 Owner answers D1–D5. Then Stage 0 opens the M0 implementation slice:
 
 1. reconcile the two pending habit-loop commits;
-2. split/lazy-load the report path to restore bundle headroom;
-3. apply the explicitly approved CI/dependency hardening and manual-retry fix;
-4. publish the exact beta scope and M1–M6 GitHub backlog;
-5. run the full Linux gate and exact-head hosted CI;
-6. hand the result to Codex, then Sonnet, before starting M1 on a Mac.
+2. repair the three exact-command response-loss paths;
+3. split the eager bundle by ownership without weakening first-use offline use;
+4. apply the explicitly approved CI/dependency hardening;
+5. publish the exact beta scope and M1–M6 GitHub backlog;
+6. run the full Linux gate and exact-head hosted CI;
+7. hand the result to Codex, then Sonnet, before starting M1 on a Mac.
 
 No price, license, destructive deletion flow, App Store record, upload, or
 public release is authorized by this plan.

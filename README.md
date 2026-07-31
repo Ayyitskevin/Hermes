@@ -62,6 +62,11 @@ The proposed
 remaining native, data-ownership, activation, validation, and App Store gates;
 its pricing, licensing, deletion, and release decisions require explicit owner
 approval.
+The companion
+[M0 execution packet](docs/mobile/M0_EXECUTION_PACKET.md) turns the first
+milestone into ordered, file-scoped Stage 0 work with reproducible acceptance
+evidence. It is a review artifact, not authorization to modify or publish the
+product branch.
 The source-backed
 [TradeZella capability benchmark and Hermes parity roadmap](docs/mobile/tradezella-parity/report.html)
 records the benefit translation, evidence limits, explicit dispositions, and
