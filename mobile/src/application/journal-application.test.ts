@@ -1176,7 +1176,7 @@ describe("JournalApplication user-data export", () => {
       expect(parsed).toMatchObject({
         kind: "hermes-journal-export",
         formatVersion: 1,
-        payload: { kind: "browser-session-state", version: 3 },
+        payload: { kind: "browser-session-state", version: 4 },
       });
       expect(artifact.fileName).toMatch(/^hermes-journal-export-.*\.json$/);
     } finally {

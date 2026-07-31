@@ -63,7 +63,16 @@ export interface SessionExecution extends LedgerExecution {
 
 export interface SessionManualSubmission extends UnacknowledgedManualExecution {
   readonly acknowledged: boolean;
+  /**
+   * Exact prepared-command revision recorded at commit. Legacy payloads carry
+   * an explicit null; a null is never inferred into a revision from display
+   * fields, execution rows, source identity, or payload hashes.
+   */
+  readonly revision: string | null;
 }
+
+/** v2/v3 manual submissions predate exact recovery evidence. */
+export type SessionLegacyManualSubmission = Omit<SessionManualSubmission, "revision">;
 
 export interface SessionReviewSubmission {
   readonly revision: string;
@@ -145,6 +154,12 @@ export interface SessionJournalState {
   readonly receipts: readonly JournalImportReceipt[];
   readonly receiptByRevision: ReadonlyMap<string, string>;
   readonly manualSubmissions: ReadonlyMap<string, SessionManualSubmission>;
+  /**
+   * One entry per rolled-back receipt, keyed by receipt ID. The value is the
+   * immutable recorded reason, or null when a legacy payload predates reason
+   * persistence. Active receipts never appear here.
+   */
+  readonly rollbackReasons: ReadonlyMap<string, string | null>;
   readonly reviewVersions: readonly JournalTradeReviewRecord[];
   readonly reviewHeads: ReadonlyMap<string, string>;
   readonly reviewTerms: readonly JournalReviewTermRecord[];
@@ -166,7 +181,7 @@ export interface SessionJournalState {
 
 export interface SessionJournalPayload {
   readonly adapter: "browser-session";
-  readonly stateVersion: 3;
+  readonly stateVersion: 4;
   readonly workspace: JournalWorkspaceRecord | null;
   readonly accounts: readonly JournalAccountRecord[];
   readonly instruments: readonly JournalInstrumentRecord[];
@@ -175,6 +190,8 @@ export interface SessionJournalPayload {
   readonly receipts: readonly JournalImportReceipt[];
   readonly receiptByRevision: readonly (readonly [string, string])[];
   readonly manualSubmissions: readonly (readonly [string, SessionManualSubmission])[];
+  /** Canonical receipt-ID order; exactly one entry per rolled-back receipt. */
+  readonly rollbackReasons: readonly (readonly [string, string | null])[];
   readonly reviewVersions: readonly JournalTradeReviewRecord[];
   readonly reviewHeads: readonly (readonly [string, string])[];
   readonly reviewTerms: readonly JournalReviewTermRecord[];
@@ -195,8 +212,17 @@ export interface SessionJournalPayload {
     readonly nextReceiptOrdinal: string;
   };
 }
-export type SessionJournalPayloadV2 = Omit<
+export type SessionJournalPayloadV3 = Omit<
   SessionJournalPayload,
+  | "stateVersion"
+  | "manualSubmissions"
+  | "rollbackReasons"
+> & {
+  readonly stateVersion: 3;
+  readonly manualSubmissions: readonly (readonly [string, SessionLegacyManualSubmission])[];
+};
+export type SessionJournalPayloadV2 = Omit<
+  SessionJournalPayloadV3,
   | "stateVersion"
   | "reviewVersions"
   | "playbookDefinitionIdentities"
@@ -214,6 +240,12 @@ export type SessionJournalPayloadV2 = Omit<
     readonly nextReceiptOrdinal: string;
   };
 };
+
+/** Any restorable source payload, before migration to the canonical version. */
+export type SessionJournalSourcePayload =
+  | SessionJournalPayload
+  | SessionJournalPayloadV3
+  | SessionJournalPayloadV2;
 
 
 export type SessionRestoreValidationCode =
@@ -237,7 +269,7 @@ export class SessionRestoreValidationError extends Error {
 export interface VerifiedSessionRestoreCandidate {
   readonly archive: JournalArchive;
   readonly payload: SessionJournalPayload;
-  readonly sourcePayloadVersion: 2 | 3;
+  readonly sourcePayloadVersion: 2 | 3 | 4;
   readonly ledger: JournalLedgerSnapshot;
   readonly summary: JournalArchiveSummary;
   readonly stateSha256: string;
@@ -287,7 +319,7 @@ export function sessionJournalPayloadFromState(
 ): SessionJournalPayload {
   return {
     adapter: "browser-session",
-    stateVersion: 3,
+    stateVersion: 4,
     workspace: state.workspace,
     accounts: byId(state.accounts),
     instruments: byId(state.instruments),
@@ -296,6 +328,7 @@ export function sessionJournalPayloadFromState(
     receipts: byId(state.receipts),
     receiptByRevision: byKey(state.receiptByRevision.entries()),
     manualSubmissions: byKey(state.manualSubmissions.entries()),
+    rollbackReasons: byKey(state.rollbackReasons.entries()),
     reviewVersions: byId(state.reviewVersions),
     reviewHeads: byKey(state.reviewHeads.entries()),
     reviewTerms: byId(state.reviewTerms),
@@ -335,7 +368,7 @@ function tradeSubjectsForProjection(
 }
 
 export function sessionJournalLedgerFromPayload(
-  payload: SessionJournalPayload | SessionJournalPayloadV2,
+  payload: SessionJournalSourcePayload,
 ): JournalLedgerSnapshot {
   const executions: readonly LedgerExecution[] = payload.activeExecutions;
   const projection = normalizeTrades(executions);
@@ -382,7 +415,7 @@ export function sessionJournalLedgerFromPayload(
 }
 
 export function sessionJournalSummary(
-  payload: SessionJournalPayload | SessionJournalPayloadV2,
+  payload: SessionJournalSourcePayload,
   ledger: JournalLedgerSnapshot,
 ): JournalArchiveSummary {
   return journalArchiveSummary(ledger, {
@@ -397,13 +430,13 @@ export function sessionJournalSummary(
     reviewTerms: String(payload.reviewTerms.length),
     playbooks: String(
       payload.playbooks.length
-      + (payload.stateVersion === 3 ? payload.playbookDefinitionIdentities.length : 0),
+      + (payload.stateVersion !== 2 ? payload.playbookDefinitionIdentities.length : 0),
     ),
   });
 }
 
 export function sessionJournalStateSha256(
-  payload: SessionJournalPayload | SessionJournalPayloadV2,
+  payload: SessionJournalSourcePayload,
 ): string {
   return sha256Hex(canonicalJournalArchiveJson(payload as unknown as JournalArchiveJson));
 }
@@ -421,7 +454,7 @@ export function sessionJournalPayloadsEqual(
 }
 
 function isEmptySessionJournalBasePayload(
-  payload: SessionJournalPayload | SessionJournalPayloadV2,
+  payload: SessionJournalSourcePayload,
 ): boolean {
   return payload.workspace === null
     && payload.accounts.length === 0
@@ -431,6 +464,7 @@ function isEmptySessionJournalBasePayload(
     && payload.receipts.length === 0
     && payload.receiptByRevision.length === 0
     && payload.manualSubmissions.length === 0
+    && (payload.stateVersion !== 4 || payload.rollbackReasons.length === 0)
     && payload.reviewVersions.length === 0
     && payload.reviewHeads.length === 0
     && payload.reviewTerms.length === 0
@@ -656,6 +690,22 @@ const manualSubmissionShape = objectShape({
   side: oneOf("BUY", "SELL"),
   acknowledged: bool,
 });
+const manualSubmissionShapeV4 = objectShape({
+  submissionId: hash,
+  executionId: identifier,
+  symbol: text,
+  side: oneOf("BUY", "SELL"),
+  acknowledged: bool,
+  revision: nullable(hash),
+});
+// Mirrors the SQLite rollback contract: trimmed text of 3-500 characters.
+const rollbackReasonText: Validator = (value, label) => {
+  boundedString(value, label, 500);
+  const reason = value as string;
+  if (reason.trim() !== reason || reason.length < 3) {
+    throw new Error(label + " must be normalized text of 3-500 characters.");
+  }
+};
 const reviewTermShape = objectShape({
   id: identifier,
   category: oneOf("setup", "mistake", "emotion", "tag"),
@@ -780,7 +830,7 @@ const payloadShapeV2 = objectShape({
   }),
 });
 
-const payloadShape = objectShape({
+const payloadShapeV3 = objectShape({
   adapter: oneOf("browser-session"),
   stateVersion: oneOf(3),
   workspace: nullable(workspaceShape),
@@ -791,6 +841,39 @@ const payloadShape = objectShape({
   receipts: arrayOf(receiptShape),
   receiptByRevision: arrayOf(tupleOf(hash, identifier)),
   manualSubmissions: arrayOf(tupleOf(hash, manualSubmissionShape)),
+  reviewVersions: arrayOf(reviewShape),
+  reviewHeads: arrayOf(tupleOf(identifier, identifier)),
+  reviewTerms: arrayOf(reviewTermShape),
+  playbooks: arrayOf(playbookShape),
+  playbookDefinitionIdentities: arrayOf(playbookDefinitionIdentityShape),
+  playbookDefinitionVersions: arrayOf(playbookDefinitionVersionShape),
+  playbookDefinitionHeads: arrayOf(tupleOf(hash, hash)),
+  playbookDefinitionSubmissions: arrayOf(tupleOf(hash, playbookDefinitionSubmissionShape)),
+  reviewSubmissions: arrayOf(tupleOf(hash, reviewSubmissionShape)),
+  dailyEntryVersions: arrayOf(dailyEntryShape),
+  dailyEntryHeads: arrayOf(tupleOf(text, dailyIdentifier)),
+  dailyEntrySubmissions: arrayOf(tupleOf(hash, dailyEntrySubmissionShape)),
+  counters: objectShape({
+    lastReviewRecordedAtMs: canonicalCounter,
+    lastDailyEntryRecordedAtMs: canonicalCounter,
+    lastPlaybookDefinitionRecordedAtMs: canonicalCounter,
+    nextExecutionSequence: canonicalCounter,
+    nextReceiptOrdinal: canonicalCounter,
+  }),
+});
+
+const payloadShape = objectShape({
+  adapter: oneOf("browser-session"),
+  stateVersion: oneOf(4),
+  workspace: nullable(workspaceShape),
+  accounts: arrayOf(accountShape),
+  instruments: arrayOf(instrumentShape),
+  activeExecutions: arrayOf(executionShape),
+  inactiveExecutions: arrayOf(tupleOf(identifier, executionShape)),
+  receipts: arrayOf(receiptShape),
+  receiptByRevision: arrayOf(tupleOf(hash, identifier)),
+  manualSubmissions: arrayOf(tupleOf(hash, manualSubmissionShapeV4)),
+  rollbackReasons: arrayOf(tupleOf(identifier, nullable(rollbackReasonText))),
   reviewVersions: arrayOf(reviewShape),
   reviewHeads: arrayOf(tupleOf(identifier, identifier)),
   reviewTerms: arrayOf(reviewTermShape),
@@ -822,7 +905,7 @@ function assertStrictOrder(values: readonly string[], label: string): void {
 }
 
 function assertPayloadOrder(
-  payload: SessionJournalPayload | SessionJournalPayloadV2,
+  payload: SessionJournalSourcePayload,
 ): void {
   assertStrictOrder(payload.accounts.map((value) => value.id), "Session accounts");
   assertStrictOrder(payload.instruments.map((value) => value.id), "Session instruments");
@@ -831,11 +914,14 @@ function assertPayloadOrder(
   assertStrictOrder(payload.receipts.map((value) => value.id), "Import receipts");
   assertStrictOrder(payload.receiptByRevision.map(([key]) => key), "Receipt revision index");
   assertStrictOrder(payload.manualSubmissions.map(([key]) => key), "Manual submission index");
+  if (payload.stateVersion === 4) {
+    assertStrictOrder(payload.rollbackReasons.map(([key]) => key), "Rollback reason index");
+  }
   assertStrictOrder(payload.reviewVersions.map((value) => value.id), "Review versions");
   assertStrictOrder(payload.reviewHeads.map(([key]) => key), "Review heads");
   assertStrictOrder(payload.reviewTerms.map((value) => value.id), "Review terms");
   assertStrictOrder(payload.playbooks.map((value) => value.id), "Playbooks");
-  if (payload.stateVersion === 3) {
+  if (payload.stateVersion !== 2) {
     assertStrictOrder(
       payload.playbookDefinitionIdentities.map((value) => value.id),
       "Playbook definition identities",
@@ -1104,7 +1190,9 @@ function assertTradeReviewRevision(
   }
 }
 
-function assertPlaybookDefinitionSemantics(payload: SessionJournalPayload): void {
+function assertPlaybookDefinitionSemantics(
+  payload: SessionJournalPayload | SessionJournalPayloadV3,
+): void {
   const identities = new Map(
     payload.playbookDefinitionIdentities.map((identity) => [identity.id, identity]),
   );
@@ -1248,11 +1336,11 @@ function assertPlaybookDefinitionSemantics(payload: SessionJournalPayload): void
 }
 
 function assertPayloadSemantics(
-  payload: SessionJournalPayload | SessionJournalPayloadV2,
+  payload: SessionJournalSourcePayload,
   ledger: JournalLedgerSnapshot,
 ): void {
   assertPayloadOrder(payload);
-  if (payload.stateVersion === 3) assertPlaybookDefinitionSemantics(payload);
+  if (payload.stateVersion !== 2) assertPlaybookDefinitionSemantics(payload);
   if (payload.workspace === null) {
     if (!isEmptySessionJournalBasePayload(payload)) {
       throw new Error("A browser session without a workspace must have empty journal data.");
@@ -1388,6 +1476,21 @@ function assertPayloadSemantics(
       const receipt = receipts.get(receiptId);
       if (receipt === undefined || receipt.rolledBackAtUs !== null) {
         throw new Error("An active execution references an unavailable receipt.");
+      }
+    }
+  }
+
+  if (payload.stateVersion === 4) {
+    const rollbackReasonReceiptIds = new Set(payload.rollbackReasons.map(([key]) => key));
+    for (const [receiptId] of payload.rollbackReasons) {
+      const receipt = receipts.get(receiptId);
+      if (receipt === undefined || receipt.rolledBackAtUs === null) {
+        throw new Error("A rollback reason references an active or missing receipt.");
+      }
+    }
+    for (const receipt of payload.receipts) {
+      if (receipt.rolledBackAtUs !== null && !rollbackReasonReceiptIds.has(receipt.id)) {
+        throw new Error("A rolled-back receipt is missing its rollback reason entry.");
       }
     }
   }
@@ -1640,7 +1743,7 @@ function assertPayloadSemantics(
   }
 
   const playbooks = new Map(payload.playbooks.map((playbook) => [playbook.id, playbook]));
-  const definitionVersions = payload.stateVersion === 3
+  const definitionVersions = payload.stateVersion !== 2
     ? new Map(payload.playbookDefinitionVersions.map((version) => [version.versionId, version]))
     : new Map<string, SessionPlaybookDefinitionVersion>();
   const playbookNames = new Set<string>();
@@ -1737,7 +1840,7 @@ function deepFreeze<Value>(value: Value): Value {
 
 function migrateSessionJournalPayloadV2(
   payload: SessionJournalPayloadV2,
-): SessionJournalPayload {
+): SessionJournalPayloadV3 {
   return {
     ...payload,
     stateVersion: 3,
@@ -1750,6 +1853,27 @@ function migrateSessionJournalPayloadV2(
     playbookDefinitionHeads: [],
     playbookDefinitionSubmissions: [],
     counters: { ...payload.counters, lastPlaybookDefinitionRecordedAtMs: "-1" },
+  };
+}
+
+/**
+ * v4 introduces portable recovery evidence. Legacy records gain explicit nulls
+ * only; neither a manual revision nor a rollback reason is ever inferred from
+ * display fields, execution rows, source identity, or payload hashes.
+ */
+function migrateSessionJournalPayloadV3(
+  payload: SessionJournalPayloadV3,
+): SessionJournalPayload {
+  return {
+    ...payload,
+    stateVersion: 4,
+    manualSubmissions: payload.manualSubmissions.map(([submissionId, submission]) => (
+      [submissionId, { ...submission, revision: null }] as const
+    )),
+    rollbackReasons: payload.receipts
+      .filter((receipt) => receipt.rolledBackAtUs !== null)
+      .map((receipt) => [receipt.id, null] as const)
+      .sort(([left], [right]) => stableCompare(left, right)),
   };
 }
 
@@ -1768,11 +1892,13 @@ export function verifySessionJournalRestore(
   }
   if (
     archive.payload.kind !== "browser-session-state"
-    || (archive.payload.version !== 2 && archive.payload.version !== 3)
+    || (archive.payload.version !== 2
+      && archive.payload.version !== 3
+      && archive.payload.version !== 4)
   ) {
     throw new SessionRestoreValidationError(
       "unsupported_payload",
-      "The browser journal restores browser-session-state version 2 or 3 exports.",
+      "The browser journal restores browser-session-state version 2, 3, or 4 exports.",
     );
   }
   const sourcePayloadVersion = archive.payload.version;
@@ -1791,15 +1917,18 @@ export function verifySessionJournalRestore(
     );
   }
 
-  let sourcePayload: SessionJournalPayload | SessionJournalPayloadV2;
+  let sourcePayload: SessionJournalSourcePayload;
   let sourceLedger: JournalLedgerSnapshot;
   let sourceSummary: JournalArchiveSummary;
   try {
     if (sourcePayloadVersion === 2) {
       payloadShapeV2(archive.payload.data, "Browser session v2 payload");
       sourcePayload = archive.payload.data as unknown as SessionJournalPayloadV2;
+    } else if (sourcePayloadVersion === 3) {
+      payloadShapeV3(archive.payload.data, "Browser session v3 payload");
+      sourcePayload = archive.payload.data as unknown as SessionJournalPayloadV3;
     } else {
-      payloadShape(archive.payload.data, "Browser session v3 payload");
+      payloadShape(archive.payload.data, "Browser session v4 payload");
       sourcePayload = archive.payload.data as unknown as SessionJournalPayload;
     }
     sourceLedger = sessionJournalLedgerFromPayload(sourcePayload);
@@ -1828,8 +1957,12 @@ export function verifySessionJournalRestore(
   }
 
   const payload = sourcePayloadVersion === 2
-    ? migrateSessionJournalPayloadV2(sourcePayload as SessionJournalPayloadV2)
-    : sourcePayload as SessionJournalPayload;
+    ? migrateSessionJournalPayloadV3(
+      migrateSessionJournalPayloadV2(sourcePayload as SessionJournalPayloadV2),
+    )
+    : sourcePayloadVersion === 3
+      ? migrateSessionJournalPayloadV3(sourcePayload as SessionJournalPayloadV3)
+      : sourcePayload as SessionJournalPayload;
   let ledger: JournalLedgerSnapshot;
   let summary: JournalArchiveSummary;
   try {

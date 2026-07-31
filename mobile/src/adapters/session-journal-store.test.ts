@@ -451,8 +451,8 @@ describe("browser session journal ownership", () => {
         readonly playbookDefinitionHeads: readonly unknown[];
         readonly playbookDefinitionSubmissions: readonly unknown[];
       };
-      expect(artifact.archive.payload.version).toBe(3);
-      expect(payload.stateVersion).toBe(3);
+      expect(artifact.archive.payload.version).toBe(4);
+      expect(payload.stateVersion).toBe(4);
       expect(payload.playbookDefinitionIdentities).toHaveLength(2);
       expect(payload.playbookDefinitionVersions).toHaveLength(5);
       expect(payload.playbookDefinitionHeads).toHaveLength(2);

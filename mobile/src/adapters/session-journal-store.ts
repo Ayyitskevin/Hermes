@@ -97,6 +97,8 @@ interface SessionExecution extends LedgerExecution {
 
 interface SessionManualSubmission extends UnacknowledgedManualExecution {
   acknowledged: boolean;
+  /** Exact prepared-command revision; null until exact recovery evidence ships. */
+  revision: string | null;
 }
 
 interface SessionReviewSubmission {
@@ -331,6 +333,8 @@ export class SessionJournalStore implements JournalStore {
   private receipts: JournalImportReceipt[] = [];
   private receiptByRevision = new Map<string, string>();
   private manualSubmissions = new Map<string, SessionManualSubmission>();
+  /** One entry per rolled-back receipt; null until immutable reason persistence ships. */
+  private rollbackReasons = new Map<string, string | null>();
   /** Append-only history; only reviewHeadByTradeSubjectId is projected by load(). */
   private reviewVersions: JournalTradeReviewRecord[] = [];
   private reviewHeadByTradeSubjectId = new Map<string, string>();
@@ -371,6 +375,7 @@ export class SessionJournalStore implements JournalStore {
       receipts: this.receipts,
       receiptByRevision: this.receiptByRevision,
       manualSubmissions: this.manualSubmissions,
+      rollbackReasons: this.rollbackReasons,
       reviewVersions: this.reviewVersions,
       reviewHeads: this.reviewHeadByTradeSubjectId,
       reviewTerms: this.reviewTerms,
@@ -502,7 +507,7 @@ export class SessionJournalStore implements JournalStore {
       },
       payload: {
         kind: "browser-session-state",
-        version: 3,
+        version: 4,
         data: archiveData,
       },
       attachments: { version: 1, entries: [] },
@@ -584,6 +589,7 @@ export class SessionJournalStore implements JournalStore {
     const nextReceipts = [...payload.receipts];
     const nextReceiptByRevision = new Map(payload.receiptByRevision);
     const nextManualSubmissions = new Map(payload.manualSubmissions);
+    const nextRollbackReasons = new Map(payload.rollbackReasons);
     const nextReviewVersions = [...payload.reviewVersions];
     const nextReviewHeads = new Map(payload.reviewHeads);
     const nextReviewTerms = [...payload.reviewTerms];
@@ -621,6 +627,7 @@ export class SessionJournalStore implements JournalStore {
     this.receipts = nextReceipts;
     this.receiptByRevision = nextReceiptByRevision;
     this.manualSubmissions = nextManualSubmissions;
+    this.rollbackReasons = nextRollbackReasons;
     this.reviewVersions = nextReviewVersions;
     this.reviewHeadByTradeSubjectId = nextReviewHeads;
     this.reviewTerms = nextReviewTerms;
@@ -971,6 +978,7 @@ export class SessionJournalStore implements JournalStore {
       symbol: verified.symbol,
       side: verified.side,
       acknowledged: false,
+      revision: null,
     });
     return {
       outcome: "committed",
@@ -1485,7 +1493,7 @@ export class SessionJournalStore implements JournalStore {
     this.assertOpen();
     return [...this.manualSubmissions.values()]
       .filter((submission) => !submission.acknowledged)
-      .map(({ acknowledged: _acknowledged, ...submission }) => submission);
+      .map(({ acknowledged: _acknowledged, revision: _revision, ...submission }) => submission);
   }
 
   async acknowledgeManualExecution(submissionId: string): Promise<void> {
@@ -1530,6 +1538,7 @@ export class SessionJournalStore implements JournalStore {
     this.executions = nextExecutions;
     this.inactiveExecutions = nextInactiveExecutions;
     this.receipts = nextReceipts;
+    this.rollbackReasons.set(receiptId, null);
     return this.load();
   }
 

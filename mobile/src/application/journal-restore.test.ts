@@ -104,9 +104,16 @@ describe("prepared journal restore", () => {
       payloadKind: "browser-session-state",
       payloadVersion: 3,
     }))).not.toThrow();
+    expect(() => createPreparedJournalRestore("browser-v4", verifiedPreview({
+      payloadKind: "browser-session-state",
+      payloadVersion: 4,
+    }))).not.toThrow();
 
     expect(() => createPreparedJournalRestore("native-v3", verifiedPreview({
       payloadVersion: 3,
+    }))).toThrow(/compatibility/i);
+    expect(() => createPreparedJournalRestore("native-v4", verifiedPreview({
+      payloadVersion: 4,
     }))).toThrow(/compatibility/i);
     expect(() => createPreparedJournalRestore("browser-v1", verifiedPreview({
       payloadKind: "browser-session-state",

@@ -42,6 +42,7 @@ import {
   sessionJournalSummary,
   type SessionJournalPayload,
   type SessionJournalPayloadV2,
+  type SessionJournalPayloadV3,
 } from "./session-journal-restore";
 import { SessionJournalStore } from "./session-journal-store";
 import { MOBILE_SCHEMA_MIGRATIONS, sha256Hex } from "./sqlite/schema";
@@ -700,7 +701,7 @@ describe("browser session user-data restore", () => {
       const prepared = await destination.prepareUserDataRestore(source.contents);
       expect(prepared.preview).toMatchObject({
         payloadKind: "browser-session-state",
-        payloadVersion: 3,
+        payloadVersion: 4,
         target: "empty",
         stateSha256: source.archive.stateSha256,
         reportSha256: source.archive.reportSha256,
@@ -1175,7 +1176,7 @@ describe("browser session user-data restore", () => {
     }
   });
 
-  it("round-trips complete v3 playbook history, rejects tampering, and continues writing", async () => {
+  it("round-trips complete v4 playbook history, rejects tampering, and continues writing", async () => {
     let sourceNowMs = 10_000;
     const source = new SessionJournalStore({ nowMs: () => sourceNowMs++ });
     let destinationNowMs = 20_000;
@@ -1214,7 +1215,7 @@ describe("browser session user-data restore", () => {
       const prepared = await destination.prepareUserDataRestore(sourceArtifact.contents);
       expect(prepared.preview).toMatchObject({
         payloadKind: "browser-session-state",
-        payloadVersion: 3,
+        payloadVersion: 4,
         target: "empty",
         stateSha256: sourceArtifact.archive.stateSha256,
         summary: { playbooks: "1" },
@@ -1293,7 +1294,7 @@ describe("browser session user-data restore", () => {
     }
   });
 
-  it("accepts a legacy v1 review while verifying v2 claims before v3 migration", async () => {
+  it("accepts a legacy v1 review while verifying v2 claims before v4 migration", async () => {
     const source = await reviewedSourceArchive();
     const destination = new SessionJournalStore();
     const verificationDestination = new SessionJournalStore();
@@ -1359,7 +1360,10 @@ describe("browser session user-data restore", () => {
         inactiveExecutions: current.inactiveExecutions,
         receipts: current.receipts,
         receiptByRevision: current.receiptByRevision,
-        manualSubmissions: current.manualSubmissions,
+        manualSubmissions: current.manualSubmissions.map(([submissionId, submission]) => {
+          const { revision: _revision, ...legacySubmission } = submission;
+          return [submissionId, legacySubmission] as const;
+        }),
         reviewVersions: [legacy],
         reviewHeads: current.reviewHeads.map(([tradeSubjectId]) => (
           [tradeSubjectId, legacyReviewId] as const
@@ -1424,8 +1428,13 @@ describe("browser session user-data restore", () => {
       const migratedPayload = (
         migrated.archive.payload.data
       ) as unknown as SessionJournalPayload;
-      expect(migrated.archive.payload.version).toBe(3);
-      expect(migratedPayload.stateVersion).toBe(3);
+      expect(migrated.archive.payload.version).toBe(4);
+      expect(migratedPayload.stateVersion).toBe(4);
+      expect(migratedPayload.manualSubmissions.length).toBeGreaterThan(0);
+      expect(migratedPayload.manualSubmissions.every(([, submission]) => (
+        submission.revision === null
+      ))).toBe(true);
+      expect(migratedPayload.rollbackReasons).toEqual([]);
       expect(migratedPayload.playbookDefinitionIdentities).toEqual([]);
       expect(migratedPayload.playbookDefinitionVersions).toEqual([]);
       expect(migratedPayload.playbookDefinitionHeads).toEqual([]);
@@ -1468,6 +1477,196 @@ describe("browser session user-data restore", () => {
       await source.store.close();
       await destination.close();
       await verificationDestination.close();
+    }
+  });
+
+  it("verifies and migrates a v3 archive to canonical v4 without inferring recovery evidence", async () => {
+    const source = await sourceArchive();
+    const destination = new SessionJournalStore();
+    const verificationDestination = new SessionJournalStore();
+    try {
+      const current = structuredClone(
+        source.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const rolledBackReceipt = current.receipts.find((receipt) => (
+        receipt.rolledBackAtUs !== null
+      ));
+      if (
+        rolledBackReceipt === undefined
+        || current.receipts.some((receipt) => receipt.rolledBackAtUs === null) === false
+        || current.manualSubmissions.length === 0
+      ) {
+        throw new Error("Expected rolled-back and active receipts plus a manual submission.");
+      }
+      const { rollbackReasons: _rollbackReasons, ...legacyBase } = current;
+      const v3Payload: SessionJournalPayloadV3 = {
+        ...legacyBase,
+        stateVersion: 3,
+        manualSubmissions: current.manualSubmissions.map(([submissionId, submission]) => {
+          const { revision: _revision, ...legacySubmission } = submission;
+          return [submissionId, legacySubmission] as const;
+        }),
+      };
+      const v3Ledger = sessionJournalLedgerFromPayload(v3Payload);
+      const v3Summary = sessionJournalSummary(v3Payload, v3Ledger);
+      const v3Artifact = createJournalExportArtifact({
+        kind: source.archive.kind,
+        formatVersion: source.archive.formatVersion,
+        exportedAtUs: source.archive.exportedAtUs,
+        source: source.archive.source,
+        payload: {
+          kind: "browser-session-state",
+          version: 3,
+          data: v3Payload as unknown as JournalArchiveJson,
+        },
+        attachments: source.archive.attachments,
+        summary: v3Summary,
+        stateSha256: sessionJournalStateSha256(v3Payload),
+        reportSha256: sessionJournalReportSha256(v3Ledger),
+      });
+
+      const prepared = await destination.prepareUserDataRestore(v3Artifact.contents);
+      expect(prepared.preview).toMatchObject({
+        payloadKind: "browser-session-state",
+        payloadVersion: 3,
+        target: "empty",
+        reportSha256: v3Artifact.archive.reportSha256,
+        summary: v3Summary,
+      });
+      expect(prepared.preview.stateSha256).not.toBe(v3Artifact.archive.stateSha256);
+
+      const committed = await destination.commitUserDataRestore(prepared);
+      expect(committed.outcome).toBe("committed");
+      expect(committed.reportSha256).toBe(v3Artifact.archive.reportSha256);
+
+      // A legacy duplicate save can never acquire a revision it never recorded.
+      const legacyDuplicate = await destination.commitManualExecution(
+        manual("a", "AAPL", "92233720368547758.07"),
+      );
+      expect(legacyDuplicate.outcome).toBe("duplicate");
+
+      const migrated = await destination.exportUserData();
+      const migratedPayload = (
+        migrated.archive.payload.data
+      ) as unknown as SessionJournalPayload;
+      expect(migrated.archive.payload.version).toBe(4);
+      expect(migratedPayload.stateVersion).toBe(4);
+      expect(migratedPayload.manualSubmissions.length).toBeGreaterThan(0);
+      expect(migratedPayload.manualSubmissions.every(([, submission]) => (
+        submission.revision === null
+      ))).toBe(true);
+      expect(migratedPayload.rollbackReasons).toEqual([[rolledBackReceipt.id, null]]);
+      expect(migrated.archive.reportSha256).toBe(v3Artifact.archive.reportSha256);
+      expect(migrated.archive.summary).toEqual(v3Summary);
+
+      const falseOriginalClaims = [
+        rebuild(v3Artifact.archive, { stateSha256: "0".repeat(64) }),
+        rebuild(v3Artifact.archive, { reportSha256: "0".repeat(64) }),
+        rebuild(v3Artifact.archive, {
+          summary: { ...v3Artifact.archive.summary, playbooks: "999" },
+        }),
+      ];
+      for (const contents of falseOriginalClaims) {
+        await expectRestoreCode(
+          verificationDestination.prepareUserDataRestore(contents),
+          "verification_failed",
+        );
+      }
+      expect((await verificationDestination.load()).workspace).toBeNull();
+    } finally {
+      await source.store.close();
+      await destination.close();
+      await verificationDestination.close();
+    }
+  });
+
+  it("enforces exactly one canonically ordered rollback reason per rolled-back receipt", async () => {
+    let nowMs = 30_000;
+    const store = new SessionJournalStore({ nowMs: () => nowMs++ });
+    const destination = new SessionJournalStore();
+    try {
+      const csvFor = (executionId: string, sourceName: string) => prepareCsvImport({
+        rawInput: "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+          + `${executionId},MSFT,BUY,1,200,0,USD,2026-07-01T14:30:00Z`,
+        sourceName,
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+      });
+      const first = await store.commitCsvImport(csvFor("rollback-one", "first.csv"));
+      await store.rollbackImport(first.receipt.id, "First import used the wrong account");
+      const second = await store.commitCsvImport(csvFor("rollback-two", "second.csv"));
+      await store.rollbackImport(second.receipt.id, "Second import duplicated history");
+      const active = await store.commitCsvImport(csvFor("retained-active", "active.csv"));
+      const artifact = await store.exportUserData();
+      const payload = structuredClone(
+        artifact.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const expectedReasons = [first.receipt.id, second.receipt.id]
+        .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+        .map((receiptId) => [receiptId, null] as const);
+      expect(payload.rollbackReasons).toEqual(expectedReasons);
+
+      const tamperedContents = (
+        rollbackReasons: readonly (readonly [string, string | null])[],
+      ): string => {
+        const tampered: SessionJournalPayload = { ...payload, rollbackReasons };
+        const ledger = sessionJournalLedgerFromPayload(tampered);
+        return rebuild(artifact.archive, {
+          payload: {
+            ...artifact.archive.payload,
+            data: tampered as unknown as JournalArchiveJson,
+          },
+          summary: sessionJournalSummary(tampered, ledger),
+          stateSha256: sessionJournalStateSha256(tampered),
+          reportSha256: sessionJournalReportSha256(ledger),
+        });
+      };
+      const sorted = (
+        entries: readonly (readonly [string, string | null])[],
+      ) => [...entries].sort(([left], [right]) => (
+        left < right ? -1 : left > right ? 1 : 0
+      ));
+      const firstEntry = expectedReasons[0];
+      const secondEntry = expectedReasons[1];
+      if (firstEntry === undefined || secondEntry === undefined) {
+        throw new Error("Expected two rolled-back receipts in the fixture.");
+      }
+
+      const invalidReasonIndexes: Record<string, readonly (readonly [string, string | null])[]> = {
+        "missing entry": [firstEntry],
+        "duplicate entry": [firstEntry, firstEntry, secondEntry],
+        "unsorted entries": [secondEntry, firstEntry],
+        "active receipt entry": sorted([...expectedReasons, [active.receipt.id, null]]),
+        "missing receipt entry": sorted([...expectedReasons, ["session-receipt:missing", null]]),
+        "unnormalized reason": sorted([[firstEntry[0], " padded "], secondEntry]),
+        "short reason": sorted([[firstEntry[0], "ab"], secondEntry]),
+      };
+      for (const entries of Object.values(invalidReasonIndexes)) {
+        await expect(destination.prepareUserDataRestore(tamperedContents(entries)))
+          .rejects.toMatchObject({ conflict: { code: "invalid_payload" } });
+      }
+      expect((await destination.load()).workspace).toBeNull();
+
+      // A v4 payload carrying a contract-valid recorded reason restores and re-exports it.
+      const recordedReason = "Rolled back after reviewing the duplicate import";
+      const withReason = await destination.prepareUserDataRestore(
+        tamperedContents([[firstEntry[0], recordedReason], secondEntry]),
+      );
+      await destination.commitUserDataRestore(withReason);
+      const roundTrip = await destination.exportUserData();
+      const roundTripPayload = (
+        roundTrip.archive.payload.data
+      ) as unknown as SessionJournalPayload;
+      expect(roundTripPayload.rollbackReasons).toEqual([
+        [firstEntry[0], recordedReason],
+        secondEntry,
+      ]);
+      expect(roundTrip.archive.reportSha256).toBe(artifact.archive.reportSha256);
+      expect(roundTrip.archive.summary).toEqual(artifact.archive.summary);
+    } finally {
+      await store.close();
+      await destination.close();
     }
   });
 });
