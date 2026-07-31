@@ -57,6 +57,11 @@ amount in the trade's P&L currency; the position-size tool never supplies it.
 See [the product and technical blueprint](docs/mobile/PRODUCT_BLUEPRINT.md) for
 the target audience, differentiation, stack decision, delivery slices, product
 metrics, and the gates for any optional hosted service.
+The proposed
+[production game plan](docs/mobile/PRODUCTION_GAME_PLAN.md) sequences the
+remaining native, data-ownership, activation, validation, and App Store gates;
+its pricing, licensing, deletion, and release decisions require explicit owner
+approval.
 The source-backed
 [TradeZella capability benchmark and Hermes parity roadmap](docs/mobile/tradezella-parity/report.html)
 records the benefit translation, evidence limits, explicit dispositions, and
