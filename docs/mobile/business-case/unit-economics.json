@@ -1,0 +1,212 @@
+{
+  "analysis_date": "2026-07-30",
+  "parameters": {
+    "annual_program_fee_usd": 99,
+    "annual_contribution_target_usd": 12000,
+    "excluded_costs": [
+      "taxes and adjustments",
+      "refunds",
+      "support",
+      "marketing",
+      "development",
+      "hardware",
+      "legal and insurance",
+      "currency effects",
+      "owner income tax"
+    ]
+  },
+  "price_scenarios": [
+    {
+      "price_order": 9,
+      "price_label": "$9.99",
+      "price_usd": 9.99,
+      "commission_scenario": "Approved Small Business (15%)",
+      "commission_rate_pct": 15,
+      "per_unit_proceeds_usd": 8.4915,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 1425,
+      "monthly_units_required": 118.8,
+      "annual_gross_billings_usd": 14235.75
+    },
+    {
+      "price_order": 9,
+      "price_label": "$9.99",
+      "price_usd": 9.99,
+      "commission_scenario": "Standard paid-app rate (30%)",
+      "commission_rate_pct": 30,
+      "per_unit_proceeds_usd": 6.993,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 1731,
+      "monthly_units_required": 144.3,
+      "annual_gross_billings_usd": 17292.69
+    },
+    {
+      "price_order": 19,
+      "price_label": "$19.99",
+      "price_usd": 19.99,
+      "commission_scenario": "Approved Small Business (15%)",
+      "commission_rate_pct": 15,
+      "per_unit_proceeds_usd": 16.9915,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 713,
+      "monthly_units_required": 59.4,
+      "annual_gross_billings_usd": 14252.87
+    },
+    {
+      "price_order": 19,
+      "price_label": "$19.99",
+      "price_usd": 19.99,
+      "commission_scenario": "Standard paid-app rate (30%)",
+      "commission_rate_pct": 30,
+      "per_unit_proceeds_usd": 13.993,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 865,
+      "monthly_units_required": 72.1,
+      "annual_gross_billings_usd": 17291.35
+    },
+    {
+      "price_order": 29,
+      "price_label": "$29.99",
+      "price_usd": 29.99,
+      "commission_scenario": "Approved Small Business (15%)",
+      "commission_rate_pct": 15,
+      "per_unit_proceeds_usd": 25.4915,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 475,
+      "monthly_units_required": 39.6,
+      "annual_gross_billings_usd": 14245.25
+    },
+    {
+      "price_order": 29,
+      "price_label": "$29.99",
+      "price_usd": 29.99,
+      "commission_scenario": "Standard paid-app rate (30%)",
+      "commission_rate_pct": 30,
+      "per_unit_proceeds_usd": 20.993,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 577,
+      "monthly_units_required": 48.1,
+      "annual_gross_billings_usd": 17304.23
+    },
+    {
+      "price_order": 39,
+      "price_label": "$39.99",
+      "price_usd": 39.99,
+      "commission_scenario": "Approved Small Business (15%)",
+      "commission_rate_pct": 15,
+      "per_unit_proceeds_usd": 33.9915,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 356,
+      "monthly_units_required": 29.7,
+      "annual_gross_billings_usd": 14236.44
+    },
+    {
+      "price_order": 39,
+      "price_label": "$39.99",
+      "price_usd": 39.99,
+      "commission_scenario": "Standard paid-app rate (30%)",
+      "commission_rate_pct": 30,
+      "per_unit_proceeds_usd": 27.993,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 433,
+      "monthly_units_required": 36.1,
+      "annual_gross_billings_usd": 17315.67
+    },
+    {
+      "price_order": 49,
+      "price_label": "$49.99",
+      "price_usd": 49.99,
+      "commission_scenario": "Approved Small Business (15%)",
+      "commission_rate_pct": 15,
+      "per_unit_proceeds_usd": 42.4915,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 285,
+      "monthly_units_required": 23.8,
+      "annual_gross_billings_usd": 14247.15
+    },
+    {
+      "price_order": 49,
+      "price_label": "$49.99",
+      "price_usd": 49.99,
+      "commission_scenario": "Standard paid-app rate (30%)",
+      "commission_rate_pct": 30,
+      "per_unit_proceeds_usd": 34.993,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 346,
+      "monthly_units_required": 28.8,
+      "annual_gross_billings_usd": 17296.54
+    }
+  ],
+  "target_scenarios": [
+    {
+      "sort_order": 6015,
+      "price_label": "$29.99",
+      "commission_scenario": "Approved Small Business (15%)",
+      "monthly_contribution_target_usd": 500,
+      "annual_contribution_target_usd": 6000,
+      "annual_units_required": 240,
+      "monthly_units_required": 20.0
+    },
+    {
+      "sort_order": 6030,
+      "price_label": "$29.99",
+      "commission_scenario": "Standard paid-app rate (30%)",
+      "monthly_contribution_target_usd": 500,
+      "annual_contribution_target_usd": 6000,
+      "annual_units_required": 291,
+      "monthly_units_required": 24.3
+    },
+    {
+      "sort_order": 12015,
+      "price_label": "$29.99",
+      "commission_scenario": "Approved Small Business (15%)",
+      "monthly_contribution_target_usd": 1000,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 475,
+      "monthly_units_required": 39.6
+    },
+    {
+      "sort_order": 12030,
+      "price_label": "$29.99",
+      "commission_scenario": "Standard paid-app rate (30%)",
+      "monthly_contribution_target_usd": 1000,
+      "annual_contribution_target_usd": 12000,
+      "annual_units_required": 577,
+      "monthly_units_required": 48.1
+    },
+    {
+      "sort_order": 24015,
+      "price_label": "$29.99",
+      "commission_scenario": "Approved Small Business (15%)",
+      "monthly_contribution_target_usd": 2000,
+      "annual_contribution_target_usd": 24000,
+      "annual_units_required": 946,
+      "monthly_units_required": 78.8
+    },
+    {
+      "sort_order": 24030,
+      "price_label": "$29.99",
+      "commission_scenario": "Standard paid-app rate (30%)",
+      "monthly_contribution_target_usd": 2000,
+      "annual_contribution_target_usd": 24000,
+      "annual_units_required": 1148,
+      "monthly_units_required": 95.7
+    }
+  ],
+  "connect_scenarios": [
+    {
+      "price_label": "$5.99/month",
+      "commission_scenario": "Approved Small Business (15%)",
+      "annual_contribution_target_usd": 12000,
+      "subscriber_months_required": 2377,
+      "average_active_subscribers": 198.1
+    },
+    {
+      "price_label": "$5.99/month",
+      "commission_scenario": "Standard paid-app rate (30%)",
+      "annual_contribution_target_usd": 12000,
+      "subscriber_months_required": 2886,
+      "average_active_subscribers": 240.5
+    }
+  ]
+}

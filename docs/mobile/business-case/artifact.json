@@ -1,0 +1,863 @@
+{
+  "surface": "report",
+  "manifest": {
+    "version": 1,
+    "surface": "report",
+    "title": "Hermes Journal owner decision brief",
+    "description": "Owner-ready launch economics, beta cohort, licensing, native-resource, and M0 decisions for Hermes Journal.",
+    "generatedAt": "2026-07-30T23:19:20-04:00",
+    "blocks": [
+      {
+        "id": "title",
+        "type": "markdown",
+        "body": "# Hermes Journal owner decision brief"
+      },
+      {
+        "id": "executive-summary",
+        "type": "markdown",
+        "body": "## Executive Summary\n\n**Recommendation: continue toward a representative beta, but keep native beta,\ncommerce, and paid launch on hold.** The reversible M0 packet is ready for a\nStage 0 lane once the owner says proceed and resolves the OpenCode disposition.\nM1 cannot be evidenced until a compatible Mac/Xcode 26 lane and physical iPhone\nare named.\n\n- Keep the complete local Core as a one-time validation product. Do not build a recurring service to manufacture SaaS economics; Connect needs real recurring value, retention, and its own cost model.\n- Stop treating `$9.99` or “private/native/no account” as differentiation. Direct iOS competitors already occupy those claims and prices. Hermes's narrower wedge is **trustworthy execution evidence with receipts, reconciliation, recovery, versioned meaning, and user-controlled restore**.\n- Use `$19.99`, `$29.99`, and `$39.99` only as owner-approved research cells. At the conditional 15% commission, `$29.99` needs 475 annual unit sales for a $12,000 contribution after the $99 program fee; `$9.99` needs 1,425. This is contribution, not profit, and no demand data exists.\n- Recruit 25 qualified prospects to land 20 activated phone-first stock/ETF testers. Run five manual-first and five CSV-first moderated sessions before the remaining independent activations; choose broker parsers from their rights-cleared formats.\n- Keep current MIT history intact. The repository does not establish sole copyright ownership, and exact unapproved prices are already published on public `main`; fix that contradiction only through an approved forward documentation/licensing decision."
+      },
+      {
+        "id": "economics-metrics",
+        "type": "metric-strip",
+        "cardIds": [
+          "economics-headline",
+          "connect-headline"
+        ]
+      },
+      {
+        "id": "economics-context",
+        "type": "markdown",
+        "body": "## Unit economics\n\nThe model solves for paid units, not market demand. It subtracts only Apple's\n$99 annual membership fee and the displayed commission scenario. Taxes,\nadjustments, refunds, support, marketing, development, hardware, legal work,\ninsurance, currency effects, and owner income tax are excluded. The 15% case\ndepends on Small Business approval; the 30% case is retained as sensitivity."
+      },
+      {
+        "id": "unit-sales-chart",
+        "type": "chart",
+        "chartId": "annual-unit-sales",
+        "layout": "full"
+      },
+      {
+        "id": "economics-reading",
+        "type": "markdown",
+        "body": "## What the model says\n\nUnder the conditional 15% scenario, moving from `$9.99` to `$29.99` reduces the\nmodeled annual unit requirement from **1,425 to 475**; `$39.99` reduces it to\n**356**. At the standard 30% rate, `$29.99` requires **577** and `$39.99`\nrequires **433**. A hypothetical `$5.99/month` Connect needs **2,377\nsubscriber-months**, or **198.1 average active subscribers**, at 15% before\nchurn and recurring costs.\n\nThat does not prove a higher price will convert. It proves only that `$9.99`\ncommits the owner to a much higher acquisition and support-volume burden. Use\nthe three research cells in interviews/landing-page prototypes; do not infer a\ndemand curve from a 20-person beta or configure an App Store price."
+      },
+      {
+        "id": "target-table",
+        "type": "table",
+        "tableId": "primary-price-targets",
+        "layout": "full"
+      },
+      {
+        "id": "market",
+        "type": "markdown",
+        "body": "## Direct-market reality\n\nTradeZella's current $35/$59/$99 monthly suite is a premium hosted ceiling, not\nthe correct anchor for a local iPhone utility. The direct market is harsher:\n[Kyra](https://apps.apple.com/us/app/kyra-trading-journal-pnl/id6762421856)\noffers a free local Core and $4.99/month or $39.99/year Premium;\n[TradingEdge Mobile](https://apps.apple.com/us/app/tradingedge-mobile/id6757163482)\noffers $9.99 one-time access after trial;\n[Trading Journal: Vault](https://apps.apple.com/us/app/trading-journal-vault/id6761550736)\nis $3.99 one-time; and\n[Trade Buddy](https://apps.apple.com/us/app/trade-buddy-trade-journal/id6608968624)\noffers free, recurring, and $99.99 lifetime tiers.\n\nObserved availability proves crowding, not adoption or quality: several direct\napps have very few ratings. Hermes should not claim superior outcomes. It\nshould prove a more trustworthy capture → reconcile → review → recover loop.\nPrices and entitlements are U.S.-storefront observations as of 2026-07-30 and\nmust be reverified before external use."
+      },
+      {
+        "id": "market-table",
+        "type": "table",
+        "tableId": "direct-market-pricing",
+        "layout": "full"
+      },
+      {
+        "id": "decisions",
+        "type": "markdown",
+        "body": "## Owner decisions\n\nThe defaults below are recommendations, not authorization. D1 is legal/IP\nstrategy; D2 is pricing; D4 may require spending and platform enrollment; D5 is\na security boundary. Each remains a human gate."
+      },
+      {
+        "id": "decision-table",
+        "type": "table",
+        "tableId": "owner-decisions",
+        "layout": "full"
+      },
+      {
+        "id": "beta-cohort",
+        "type": "markdown",
+        "body": "## First beta cohort\n\n**Recruit 25 prospects to land 20 activated testers.** Screen for self-directed,\nphone-first U.S. stock/ETF traders who close roughly 5–50 positions per month,\ncurrently use manual notes, a spreadsheet, or a generic journal, and will use\nmanual entry or a rights-cleared CSV without supplying broker credentials.\nOptions, futures, forex, crypto, tax workflows, signals, and order execution are\nout of launch scope. Collect no protected-demographic data unless a later\nresearch need is separately reviewed.\n\n1. Run a fictional-data first-use session with five manual-first testers and five CSV-first testers. Each path passes only if at least four of five reach an exact linked saved review without facilitator correction.\n2. Fix and reverify common failures. Then onboard the remaining ten testers independently on the stable beta build.\n3. Count activation only after onboarding, one real manual/CSV session, and one saved review. The day-22–28 target is at least 50% of that activated denominator saving a review; the content-free receipt must reproduce it.\n4. Record first-review time, repeat-review time, import reconciliation, support minutes, crash/data-loss observations, and structured willingness to pay. Keep journal content, tickers, accounts, brokers, P&L, notes, screenshots, and filenames out of telemetry.\n5. Choose the first two or three named broker parsers only from the recruited cohort's anonymized, rights-cleared formats. Generic mapping remains the fallback.\n\nWeek-8 retention of at least 35% belongs to a later activated paid cohort; it is\nnot interchangeable with the day-22–28 beta gate."
+      },
+      {
+        "id": "native-gate",
+        "type": "markdown",
+        "body": "## Native and App Store gate\n\nApple currently requires App Store Connect uploads to use\n[Xcode 26 or later with the iOS 26 SDK or later](https://developer.apple.com/news/upcoming-requirements/).\nThe U.S. Developer Program costs\n[$99 per membership year](https://developer.apple.com/programs/whats-included/).\nNo macOS/Xcode host is verified in the current review fleet, so M1 remains a\nreal resource hold—not a paperwork item.\n\nThe owner should name a compatible Mac, current Xcode installation, supported\nphysical iPhone, Apple Account/Developer Program status, and provisional-vs-\ncleared product identity. If any must be acquired or rented, that is a separate\nspend decision. No App Store record, certificate, purchase, or upload is\nauthorized by this brief."
+      },
+      {
+        "id": "license-and-public-copy",
+        "type": "markdown",
+        "body": "## License and public-copy correction\n\nThe public repository's MIT license permits use, modification, distribution,\nsublicensing, and sale when its notice is preserved. The notice names “The\nHermes Authors”; history includes more than one GitHub identity, and no CLA,\nassignment, or sole-ownership evidence was found. Do not attempt retroactive\nrestriction. Keep public MIT through beta or ask qualified IP counsel to define\na forward-only proprietary/dual-license boundary.\n\nThe public README/blueprint already state `$9.99`, `$5.99/month`, and `$49/year`\nwhile also calling them unapproved and “not a public promise.” Public source is\nstill public communication. After D2, Stage 0 should replace exact unapproved\nfigures on public `main` with the approved research language. This brief does\nnot change the license, visibility, or published history and is not legal\nadvice."
+      },
+      {
+        "id": "next-steps",
+        "type": "markdown",
+        "body": "## Recommended next steps\n\n1. Owner records `M0 proceed/hold` and D1–D5 choices.\n2. Stage 0 starts the exact M0 packet in an isolated lane only after the owner records both `M0 proceed` and D5 as `remove` or `retain`. Retention stops C3 for a separate fail-closed security design; neither choice broadens M0 into native, commerce, or release work.\n3. Codex reviews the M0 diff and reruns the packet's critical evidence.\n4. M1 begins only after D4 names the native lane; native SQLCipher, Keychain, Files, lifecycle, accessibility, Simulator, and physical-device evidence remain required.\n5. Recruitment may be prepared in parallel, but no compensation, paid price, public claim, App Store action, or privacy/legal commitment is implied."
+      },
+      {
+        "id": "caveats",
+        "type": "markdown",
+        "body": "## Caveats and open questions\n\n- No measured conversion, paid retention, refund rate, support load, provider cost, acquisition cost, or native-device reliability exists. “Highly profitable” and “passive income” are therefore unproved outcomes.\n- Apple commission depends on current agreements, approval, associated accounts, taxes, and adjustments. The 15% model must not be assumed.\n- Competitor claims are vendor-reported; App Store privacy disclosures are not verified by Apple. Availability and price do not establish product quality.\n- Licensing and financial decisions require qualified human review. This report is decision support, not legal, tax, or investment advice.\n- The product remains Linux/Chromium tested, not Mac/iPhone accepted. Paid launch stays held until the production plan's native, integrity, retention, privacy, support, and economics gates pass."
+      }
+    ],
+    "cards": [
+      {
+        "id": "economics-headline",
+        "description": "Illustrative 15% commission scenario for a $12,000 annual contribution target after the $99 membership fee.",
+        "dataset": "headline",
+        "source": {
+          "id": "economics-headline-query",
+          "label": "Hermes owner economics headline query",
+          "path": "docs/mobile/business-case/unit-economics.json",
+          "query": {
+            "engine": "sqlite",
+            "language": "sql",
+            "executed_at": "2026-07-30T23:19:20-04:00",
+            "description": "Selects the three 15% Core unit requirements and the 15% Connect active-subscriber sensitivity shown in the headline.",
+            "sql": "WITH economics_headline(units_999_15, units_2999_15, units_3999_15, connect_avg_active_15) AS (\n  VALUES\n      (1425, 475, 356, 198.1)\n)\nSELECT units_999_15, units_2999_15, units_3999_15, connect_avg_active_15\nFROM economics_headline\nORDER BY units_999_15;",
+            "tables_used": [
+              "economics_headline (CTE)"
+            ],
+            "filters": [
+              "$12,000 annual contribution target after the $99 program fee.",
+              "15% commission scenario only; approval is not assumed."
+            ],
+            "metric_definitions": [
+              "Core annual units = ceiling(($12,000 target + $99 fee) / (price × 85%)).",
+              "Connect average active subscribers = required $5.99 subscriber-months / 12 at a 15% commission."
+            ]
+          }
+        },
+        "metrics": [
+          {
+            "label": "$9.99 annual units",
+            "field": "units_999_15",
+            "format": "number"
+          },
+          {
+            "label": "$29.99 comparison",
+            "field": "units_2999_15",
+            "format": "number"
+          },
+          {
+            "label": "$39.99 comparison",
+            "field": "units_3999_15",
+            "format": "number"
+          }
+        ]
+      },
+      {
+        "id": "connect-headline",
+        "description": "Illustrative average active subscribers needed for the same $12,000 annual contribution at $5.99/month and 15%, before churn and recurring costs.",
+        "dataset": "headline",
+        "source": {
+          "id": "economics-headline-query",
+          "label": "Hermes owner economics headline query",
+          "path": "docs/mobile/business-case/unit-economics.json",
+          "query": {
+            "engine": "sqlite",
+            "language": "sql",
+            "executed_at": "2026-07-30T23:19:20-04:00",
+            "description": "Selects the three 15% Core unit requirements and the 15% Connect active-subscriber sensitivity shown in the headline.",
+            "sql": "WITH economics_headline(units_999_15, units_2999_15, units_3999_15, connect_avg_active_15) AS (\n  VALUES\n      (1425, 475, 356, 198.1)\n)\nSELECT units_999_15, units_2999_15, units_3999_15, connect_avg_active_15\nFROM economics_headline\nORDER BY units_999_15;",
+            "tables_used": [
+              "economics_headline (CTE)"
+            ],
+            "filters": [
+              "$12,000 annual contribution target after the $99 program fee.",
+              "15% commission scenario only; approval is not assumed."
+            ],
+            "metric_definitions": [
+              "Core annual units = ceiling(($12,000 target + $99 fee) / (price × 85%)).",
+              "Connect average active subscribers = required $5.99 subscriber-months / 12 at a 15% commission."
+            ]
+          }
+        },
+        "metrics": [
+          {
+            "label": "$5.99 Connect avg. active",
+            "field": "connect_avg_active_15",
+            "format": "number"
+          }
+        ]
+      }
+    ],
+    "charts": [
+      {
+        "id": "annual-unit-sales",
+        "title": "Annual Core unit sales required for $12,000 contribution",
+        "subtitle": "$9.99 requires three times the unit volume of $29.99 in the 15% scenario; no demand assumption is implied.",
+        "headerMarkdown": "Contribution is after the $99 program fee only and before taxes, refunds, support, marketing, development, and other costs.",
+        "type": "bar",
+        "dataset": "price_scenarios",
+        "source": {
+          "id": "unit-economics-query",
+          "label": "Hermes Core unit-economics query",
+          "path": "docs/mobile/business-case/unit-economics.sql",
+          "query": {
+            "engine": "sqlite",
+            "language": "sql",
+            "executed_at": "2026-07-30T23:19:20-04:00",
+            "description": "Calculates paid Core units needed for a $12,000 annual contribution after the $99 program fee across price and commission scenarios.",
+            "sql": "WITH\n  parameters(annual_contribution_target, annual_program_fee) AS (\n    VALUES (12000.0, 99.0)\n  ),\n  prices(price_order, price_label, price_usd) AS (\n    VALUES\n      (9, '$9.99', 9.99),\n      (19, '$19.99', 19.99),\n      (29, '$29.99', 29.99),\n      (39, '$39.99', 39.99),\n      (49, '$49.99', 49.99)\n  ),\n  commissions(commission_scenario, commission_rate_pct, commission_rate) AS (\n    VALUES\n      ('Approved Small Business (15%)', 15, 0.15),\n      ('Standard paid-app rate (30%)', 30, 0.30)\n  ),\n  modeled AS (\n    SELECT\n      p.price_order,\n      p.price_label,\n      p.price_usd,\n      c.commission_scenario,\n      c.commission_rate_pct,\n      ROUND(p.price_usd * (1.0 - c.commission_rate), 4)\n        AS per_unit_proceeds_usd,\n      CAST(pr.annual_contribution_target AS INTEGER)\n        AS annual_contribution_target_usd,\n      (\n        CAST(\n          (pr.annual_contribution_target + pr.annual_program_fee)\n          / (p.price_usd * (1.0 - c.commission_rate))\n          AS INTEGER\n        )\n        + (\n          (\n            (pr.annual_contribution_target + pr.annual_program_fee)\n            / (p.price_usd * (1.0 - c.commission_rate))\n          )\n          > CAST(\n            (pr.annual_contribution_target + pr.annual_program_fee)\n            / (p.price_usd * (1.0 - c.commission_rate))\n            AS INTEGER\n          )\n        )\n      ) AS annual_units_required\n    FROM prices AS p\n    CROSS JOIN commissions AS c\n    CROSS JOIN parameters AS pr\n  )\nSELECT\n  price_order,\n  price_label,\n  price_usd,\n  commission_scenario,\n  commission_rate_pct,\n  per_unit_proceeds_usd,\n  annual_contribution_target_usd,\n  annual_units_required,\n  ROUND(annual_units_required / 12.0, 1) AS monthly_units_required,\n  ROUND(annual_units_required * price_usd, 2) AS annual_gross_billings_usd\nFROM modeled\nORDER BY price_order, commission_rate_pct;",
+            "tables_used": [
+              "parameters (CTE)",
+              "prices (CTE)",
+              "commissions (CTE)"
+            ],
+            "filters": [
+              "Five illustrative one-time Core price cells.",
+              "15% approved Small Business and 30% standard commission.",
+              "No demand, conversion, refund, tax, support, or cost data."
+            ],
+            "metric_definitions": [
+              "Annual units required = ceiling((annual contribution target + annual program fee) / per-unit proceeds).",
+              "Per-unit proceeds = U.S. price cell × (1 − commission rate), before taxes and adjustments."
+            ]
+          }
+        },
+        "valueFormat": "number",
+        "encodings": {
+          "x": {
+            "field": "price_label",
+            "type": "nominal",
+            "label": "One-time Core price cell"
+          },
+          "y": {
+            "field": "annual_units_required",
+            "type": "quantitative",
+            "label": "Annual paid units",
+            "format": "number"
+          },
+          "color": {
+            "field": "commission_scenario",
+            "type": "nominal",
+            "label": "Apple commission scenario"
+          },
+          "tooltip": [
+            {
+              "field": "per_unit_proceeds_usd",
+              "type": "quantitative",
+              "label": "Per-unit proceeds",
+              "format": "currency"
+            },
+            {
+              "field": "monthly_units_required",
+              "type": "quantitative",
+              "label": "Monthly unit pace",
+              "format": "number"
+            },
+            {
+              "field": "annual_gross_billings_usd",
+              "type": "quantitative",
+              "label": "Annual gross billings",
+              "format": "currency"
+            }
+          ]
+        }
+      }
+    ],
+    "tables": [
+      {
+        "id": "primary-price-targets",
+        "title": "$29.99 Core contribution sensitivities",
+        "subtitle": "Paid units required after the $99 membership fee and before all other excluded costs.",
+        "dataset": "target_scenarios",
+        "source": {
+          "id": "target-scenarios-query",
+          "label": "$29.99 Core contribution-target query",
+          "path": "docs/mobile/business-case/unit-economics.json",
+          "query": {
+            "engine": "sqlite",
+            "language": "sql",
+            "executed_at": "2026-07-30T23:19:20-04:00",
+            "description": "Returns the exact $29.99 paid-unit requirements for three contribution targets and both commission sensitivities.",
+            "sql": "WITH target_scenarios(sort_order, price_label, commission_scenario, monthly_contribution_target_usd, annual_contribution_target_usd, annual_units_required, monthly_units_required) AS (\n  VALUES\n      (6015, '$29.99', 'Approved Small Business (15%)', 500, 6000, 240, 20.0),\n      (6030, '$29.99', 'Standard paid-app rate (30%)', 500, 6000, 291, 24.3),\n      (12015, '$29.99', 'Approved Small Business (15%)', 1000, 12000, 475, 39.6),\n      (12030, '$29.99', 'Standard paid-app rate (30%)', 1000, 12000, 577, 48.1),\n      (24015, '$29.99', 'Approved Small Business (15%)', 2000, 24000, 946, 78.8),\n      (24030, '$29.99', 'Standard paid-app rate (30%)', 2000, 24000, 1148, 95.7)\n)\nSELECT sort_order, price_label, commission_scenario, monthly_contribution_target_usd, annual_contribution_target_usd, annual_units_required, monthly_units_required\nFROM target_scenarios\nORDER BY sort_order;",
+            "tables_used": [
+              "target_scenarios (CTE)"
+            ],
+            "filters": [
+              "$29.99 one-time Core research cell.",
+              "$500, $1,000, and $2,000 monthly contribution targets.",
+              "15% and 30% commission scenarios."
+            ],
+            "metric_definitions": [
+              "Annual units required = ceiling((annual contribution target + $99 program fee) / $29.99 proceeds after commission)."
+            ]
+          }
+        },
+        "defaultSort": {
+          "field": "monthly_contribution_target_usd",
+          "direction": "asc"
+        },
+        "columns": [
+          {
+            "field": "monthly_contribution_target_usd",
+            "label": "Monthly contribution target",
+            "format": "currency"
+          },
+          {
+            "field": "commission_scenario",
+            "label": "Commission scenario",
+            "type": "text"
+          },
+          {
+            "field": "annual_units_required",
+            "label": "Annual units",
+            "format": "number"
+          },
+          {
+            "field": "monthly_units_required",
+            "label": "Monthly unit pace",
+            "format": "number"
+          }
+        ]
+      },
+      {
+        "id": "direct-market-pricing",
+        "title": "Direct and premium pricing observations",
+        "subtitle": "U.S. public prices observed 2026-07-30; availability does not establish adoption, quality, or willingness to pay.",
+        "dataset": "market_rows",
+        "source": {
+          "id": "market-review-query",
+          "label": "Official mobile-journal pricing observations",
+          "query": {
+            "engine": "sqlite",
+            "language": "sql",
+            "executed_at": "2026-07-30T23:19:20-04:00",
+            "description": "Returns the reviewed U.S. public prices and product models observed from official vendor and App Store sources.",
+            "sql": "WITH market_observations(market_order, product, price, model, implication, positioning, source_url) AS (\n  VALUES\n      (1, 'TradeZella', '$35/$59/$99 monthly; $315/$531/$891 annually', 'Hosted premium suite', 'Premium ceiling, not Hermes''s direct price anchor.', 'Hosted premium suite. Premium ceiling, not Hermes''s direct price anchor.', 'https://help.tradezella.com/en/articles/8911582-our-pricing'),\n      (2, 'Kyra', 'Free Core; $4.99/month or $39.99/year Premium', 'Native/local with optional subscription', 'Hermes competes with a capable $0 entry tier.', 'Native/local with optional subscription. Hermes competes with a capable $0 entry tier.', 'https://apps.apple.com/us/app/kyra-trading-journal-pnl/id6762421856'),\n      (3, 'TradingEdge Mobile', '14-day trial; $9.99 one-time', 'Native/local one-time purchase', '$9.99 private/native is exact market parity.', 'Native/local one-time purchase. $9.99 private/native is exact market parity.', 'https://apps.apple.com/us/app/tradingedge-mobile/id6757163482'),\n      (4, 'Trading Journal: Vault', '$3.99 one-time', 'Native/local paid download', 'Low-price privacy is already crowded.', 'Native/local paid download. Low-price privacy is already crowded.', 'https://apps.apple.com/us/app/trading-journal-vault/id6761550736'),\n      (5, 'Trade Buddy', 'Free Core; $4.99/month, $24.99/year, or $99.99 lifetime', 'Native/local freemium', 'Lifetime and recurring choices already coexist.', 'Native/local freemium. Lifetime and recurring choices already coexist.', 'https://apps.apple.com/us/app/trade-buddy-trade-journal/id6608968624')\n)\nSELECT market_order, product, price, model, implication, positioning, source_url\nFROM market_observations\nORDER BY market_order;",
+            "tables_used": [
+              "market_observations (CTE)"
+            ],
+            "filters": [
+              "U.S. public prices observed 2026-07-30.",
+              "Official vendor or U.S. App Store sources only.",
+              "No adoption, quality, conversion, or causal-effect inference."
+            ],
+            "metric_definitions": [
+              "Observed price = public U.S. offer displayed by the named official source on 2026-07-30."
+            ]
+          }
+        },
+        "defaultSort": {
+          "field": "product",
+          "direction": "asc"
+        },
+        "columns": [
+          {
+            "field": "product",
+            "label": "Product",
+            "type": "text"
+          },
+          {
+            "field": "price",
+            "label": "Observed price",
+            "type": "text"
+          },
+          {
+            "field": "positioning",
+            "label": "Positioning",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "owner-decisions",
+        "title": "Recommended owner decision record",
+        "subtitle": "Defaults are advisory and remain held until the owner records a choice.",
+        "dataset": "decision_rows",
+        "source": {
+          "id": "owner-decision-query",
+          "label": "Hermes owner decision recommendations",
+          "path": "docs/mobile/PRODUCTION_GAME_PLAN.md",
+          "query": {
+            "engine": "sqlite",
+            "language": "sql",
+            "executed_at": "2026-07-30T23:19:20-04:00",
+            "description": "Returns the ordered advisory M0 and D1–D5 recommendations derived from the production plan and this review.",
+            "sql": "WITH owner_decisions(decision_order, decision, recommended_default, owner_action, reason) AS (\n  VALUES\n      (0, '0 · M0', 'Proceed with the reversible M0 packet, but start no Stage 0 work until D5 records remove or retain.', 'Proceed or hold M0.', 'M0 repairs known response-loss, bundle, dependency, and CI truth gaps without authorizing native release or commerce; its exact execution packet requires the OpenCode disposition up front.'),\n      (1, '1 · D1 — source/license', 'Keep existing MIT history intact and use public-MIT paid App Store distribution through beta. Set any future proprietary cutoff only after IP counsel verifies rights.', 'Choose public MIT for beta or request counsel-led future proprietary planning.', 'The public grant is broad, the notice names “The Hermes Authors,” and repository evidence does not establish sole ownership or contributor assignment.'),\n      (2, '2 · D2 — revenue/price', 'Validate a one-time complete Core. Test $19.99, $29.99, and $39.99 research cells, with $29.99 as the primary economics cell; configure and promise no price yet.', 'Approve the one-time validation model and research cells, or supply a different range.', '$9.99 is direct-market parity, not differentiation, and needs 1,425 annual sales for the modeled $12,000 contribution at 15%.'),\n      (3, '3 · D3 — beta cohort', 'Recruit 25 qualified prospects to land 20 activated stock/ETF testers; run separate five-person manual and CSV first-use cohorts before the remaining independent activations.', 'Approve the cohort and identify reachable recruiting channels.', 'Actual participant broker exports should determine the first two or three parser packs; market-share guesses should not.'),\n      (4, '4 · D4 — native resources', 'Hold M1 until a compatible Mac/Xcode 26 host, supported physical iPhone, Apple Account, and Developer Program status are named.', 'Confirm what already exists; authorize no hardware or service spend by implication.', 'Apple requires current Xcode/SDK tooling, and no macOS host is verified in the current fleet.'),\n      (5, '5 · D5 — OpenCode workflow', 'Remove the comment-triggered OpenCode workflow from the default branch. If it must remain, stop and commission a separate fail-closed security design.', 'Approve removal or explicitly choose secure retention.', 'The current mutable third-party action, secret, OIDC permission, and missing trusted-caller check create an unevidenced boundary.')\n)\nSELECT decision_order, decision, recommended_default, owner_action, reason\nFROM owner_decisions\nORDER BY decision_order;",
+            "tables_used": [
+              "owner_decisions (CTE)"
+            ],
+            "filters": [
+              "M0 and D1–D5 only.",
+              "All rows remain advisory human-gated decisions."
+            ],
+            "metric_definitions": [
+              "Decision order is a reading order, not a priority score or measured rank."
+            ]
+          }
+        },
+        "defaultSort": {
+          "field": "decision",
+          "direction": "asc"
+        },
+        "columns": [
+          {
+            "field": "decision",
+            "label": "Decision",
+            "type": "text"
+          },
+          {
+            "field": "recommended_default",
+            "label": "Recommended default",
+            "type": "text"
+          },
+          {
+            "field": "owner_action",
+            "label": "Owner action",
+            "type": "text"
+          }
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "id": "unit-economics-query",
+        "label": "Hermes Core unit-economics query",
+        "path": "docs/mobile/business-case/unit-economics.sql",
+        "query": {
+          "engine": "sqlite",
+          "language": "sql",
+          "executed_at": "2026-07-30T23:19:20-04:00",
+          "description": "Calculates paid Core units needed for a $12,000 annual contribution after the $99 program fee across price and commission scenarios.",
+          "sql": "WITH\n  parameters(annual_contribution_target, annual_program_fee) AS (\n    VALUES (12000.0, 99.0)\n  ),\n  prices(price_order, price_label, price_usd) AS (\n    VALUES\n      (9, '$9.99', 9.99),\n      (19, '$19.99', 19.99),\n      (29, '$29.99', 29.99),\n      (39, '$39.99', 39.99),\n      (49, '$49.99', 49.99)\n  ),\n  commissions(commission_scenario, commission_rate_pct, commission_rate) AS (\n    VALUES\n      ('Approved Small Business (15%)', 15, 0.15),\n      ('Standard paid-app rate (30%)', 30, 0.30)\n  ),\n  modeled AS (\n    SELECT\n      p.price_order,\n      p.price_label,\n      p.price_usd,\n      c.commission_scenario,\n      c.commission_rate_pct,\n      ROUND(p.price_usd * (1.0 - c.commission_rate), 4)\n        AS per_unit_proceeds_usd,\n      CAST(pr.annual_contribution_target AS INTEGER)\n        AS annual_contribution_target_usd,\n      (\n        CAST(\n          (pr.annual_contribution_target + pr.annual_program_fee)\n          / (p.price_usd * (1.0 - c.commission_rate))\n          AS INTEGER\n        )\n        + (\n          (\n            (pr.annual_contribution_target + pr.annual_program_fee)\n            / (p.price_usd * (1.0 - c.commission_rate))\n          )\n          > CAST(\n            (pr.annual_contribution_target + pr.annual_program_fee)\n            / (p.price_usd * (1.0 - c.commission_rate))\n            AS INTEGER\n          )\n        )\n      ) AS annual_units_required\n    FROM prices AS p\n    CROSS JOIN commissions AS c\n    CROSS JOIN parameters AS pr\n  )\nSELECT\n  price_order,\n  price_label,\n  price_usd,\n  commission_scenario,\n  commission_rate_pct,\n  per_unit_proceeds_usd,\n  annual_contribution_target_usd,\n  annual_units_required,\n  ROUND(annual_units_required / 12.0, 1) AS monthly_units_required,\n  ROUND(annual_units_required * price_usd, 2) AS annual_gross_billings_usd\nFROM modeled\nORDER BY price_order, commission_rate_pct;",
+          "tables_used": [
+            "parameters (CTE)",
+            "prices (CTE)",
+            "commissions (CTE)"
+          ],
+          "filters": [
+            "Five illustrative one-time Core price cells.",
+            "15% approved Small Business and 30% standard commission.",
+            "No demand, conversion, refund, tax, support, or cost data."
+          ],
+          "metric_definitions": [
+            "Annual units required = ceiling((annual contribution target + annual program fee) / per-unit proceeds).",
+            "Per-unit proceeds = U.S. price cell × (1 − commission rate), before taxes and adjustments."
+          ]
+        }
+      },
+      {
+        "id": "economics-headline-query",
+        "label": "Hermes owner economics headline query",
+        "path": "docs/mobile/business-case/unit-economics.json",
+        "query": {
+          "engine": "sqlite",
+          "language": "sql",
+          "executed_at": "2026-07-30T23:19:20-04:00",
+          "description": "Selects the three 15% Core unit requirements and the 15% Connect active-subscriber sensitivity shown in the headline.",
+          "sql": "WITH economics_headline(units_999_15, units_2999_15, units_3999_15, connect_avg_active_15) AS (\n  VALUES\n      (1425, 475, 356, 198.1)\n)\nSELECT units_999_15, units_2999_15, units_3999_15, connect_avg_active_15\nFROM economics_headline\nORDER BY units_999_15;",
+          "tables_used": [
+            "economics_headline (CTE)"
+          ],
+          "filters": [
+            "$12,000 annual contribution target after the $99 program fee.",
+            "15% commission scenario only; approval is not assumed."
+          ],
+          "metric_definitions": [
+            "Core annual units = ceiling(($12,000 target + $99 fee) / (price × 85%)).",
+            "Connect average active subscribers = required $5.99 subscriber-months / 12 at a 15% commission."
+          ]
+        }
+      },
+      {
+        "id": "target-scenarios-query",
+        "label": "$29.99 Core contribution-target query",
+        "path": "docs/mobile/business-case/unit-economics.json",
+        "query": {
+          "engine": "sqlite",
+          "language": "sql",
+          "executed_at": "2026-07-30T23:19:20-04:00",
+          "description": "Returns the exact $29.99 paid-unit requirements for three contribution targets and both commission sensitivities.",
+          "sql": "WITH target_scenarios(sort_order, price_label, commission_scenario, monthly_contribution_target_usd, annual_contribution_target_usd, annual_units_required, monthly_units_required) AS (\n  VALUES\n      (6015, '$29.99', 'Approved Small Business (15%)', 500, 6000, 240, 20.0),\n      (6030, '$29.99', 'Standard paid-app rate (30%)', 500, 6000, 291, 24.3),\n      (12015, '$29.99', 'Approved Small Business (15%)', 1000, 12000, 475, 39.6),\n      (12030, '$29.99', 'Standard paid-app rate (30%)', 1000, 12000, 577, 48.1),\n      (24015, '$29.99', 'Approved Small Business (15%)', 2000, 24000, 946, 78.8),\n      (24030, '$29.99', 'Standard paid-app rate (30%)', 2000, 24000, 1148, 95.7)\n)\nSELECT sort_order, price_label, commission_scenario, monthly_contribution_target_usd, annual_contribution_target_usd, annual_units_required, monthly_units_required\nFROM target_scenarios\nORDER BY sort_order;",
+          "tables_used": [
+            "target_scenarios (CTE)"
+          ],
+          "filters": [
+            "$29.99 one-time Core research cell.",
+            "$500, $1,000, and $2,000 monthly contribution targets.",
+            "15% and 30% commission scenarios."
+          ],
+          "metric_definitions": [
+            "Annual units required = ceiling((annual contribution target + $99 program fee) / $29.99 proceeds after commission)."
+          ]
+        }
+      },
+      {
+        "id": "market-review-query",
+        "label": "Official mobile-journal pricing observations",
+        "query": {
+          "engine": "sqlite",
+          "language": "sql",
+          "executed_at": "2026-07-30T23:19:20-04:00",
+          "description": "Returns the reviewed U.S. public prices and product models observed from official vendor and App Store sources.",
+          "sql": "WITH market_observations(market_order, product, price, model, implication, positioning, source_url) AS (\n  VALUES\n      (1, 'TradeZella', '$35/$59/$99 monthly; $315/$531/$891 annually', 'Hosted premium suite', 'Premium ceiling, not Hermes''s direct price anchor.', 'Hosted premium suite. Premium ceiling, not Hermes''s direct price anchor.', 'https://help.tradezella.com/en/articles/8911582-our-pricing'),\n      (2, 'Kyra', 'Free Core; $4.99/month or $39.99/year Premium', 'Native/local with optional subscription', 'Hermes competes with a capable $0 entry tier.', 'Native/local with optional subscription. Hermes competes with a capable $0 entry tier.', 'https://apps.apple.com/us/app/kyra-trading-journal-pnl/id6762421856'),\n      (3, 'TradingEdge Mobile', '14-day trial; $9.99 one-time', 'Native/local one-time purchase', '$9.99 private/native is exact market parity.', 'Native/local one-time purchase. $9.99 private/native is exact market parity.', 'https://apps.apple.com/us/app/tradingedge-mobile/id6757163482'),\n      (4, 'Trading Journal: Vault', '$3.99 one-time', 'Native/local paid download', 'Low-price privacy is already crowded.', 'Native/local paid download. Low-price privacy is already crowded.', 'https://apps.apple.com/us/app/trading-journal-vault/id6761550736'),\n      (5, 'Trade Buddy', 'Free Core; $4.99/month, $24.99/year, or $99.99 lifetime', 'Native/local freemium', 'Lifetime and recurring choices already coexist.', 'Native/local freemium. Lifetime and recurring choices already coexist.', 'https://apps.apple.com/us/app/trade-buddy-trade-journal/id6608968624')\n)\nSELECT market_order, product, price, model, implication, positioning, source_url\nFROM market_observations\nORDER BY market_order;",
+          "tables_used": [
+            "market_observations (CTE)"
+          ],
+          "filters": [
+            "U.S. public prices observed 2026-07-30.",
+            "Official vendor or U.S. App Store sources only.",
+            "No adoption, quality, conversion, or causal-effect inference."
+          ],
+          "metric_definitions": [
+            "Observed price = public U.S. offer displayed by the named official source on 2026-07-30."
+          ]
+        }
+      },
+      {
+        "id": "owner-decision-query",
+        "label": "Hermes owner decision recommendations",
+        "path": "docs/mobile/PRODUCTION_GAME_PLAN.md",
+        "query": {
+          "engine": "sqlite",
+          "language": "sql",
+          "executed_at": "2026-07-30T23:19:20-04:00",
+          "description": "Returns the ordered advisory M0 and D1–D5 recommendations derived from the production plan and this review.",
+          "sql": "WITH owner_decisions(decision_order, decision, recommended_default, owner_action, reason) AS (\n  VALUES\n      (0, '0 · M0', 'Proceed with the reversible M0 packet, but start no Stage 0 work until D5 records remove or retain.', 'Proceed or hold M0.', 'M0 repairs known response-loss, bundle, dependency, and CI truth gaps without authorizing native release or commerce; its exact execution packet requires the OpenCode disposition up front.'),\n      (1, '1 · D1 — source/license', 'Keep existing MIT history intact and use public-MIT paid App Store distribution through beta. Set any future proprietary cutoff only after IP counsel verifies rights.', 'Choose public MIT for beta or request counsel-led future proprietary planning.', 'The public grant is broad, the notice names “The Hermes Authors,” and repository evidence does not establish sole ownership or contributor assignment.'),\n      (2, '2 · D2 — revenue/price', 'Validate a one-time complete Core. Test $19.99, $29.99, and $39.99 research cells, with $29.99 as the primary economics cell; configure and promise no price yet.', 'Approve the one-time validation model and research cells, or supply a different range.', '$9.99 is direct-market parity, not differentiation, and needs 1,425 annual sales for the modeled $12,000 contribution at 15%.'),\n      (3, '3 · D3 — beta cohort', 'Recruit 25 qualified prospects to land 20 activated stock/ETF testers; run separate five-person manual and CSV first-use cohorts before the remaining independent activations.', 'Approve the cohort and identify reachable recruiting channels.', 'Actual participant broker exports should determine the first two or three parser packs; market-share guesses should not.'),\n      (4, '4 · D4 — native resources', 'Hold M1 until a compatible Mac/Xcode 26 host, supported physical iPhone, Apple Account, and Developer Program status are named.', 'Confirm what already exists; authorize no hardware or service spend by implication.', 'Apple requires current Xcode/SDK tooling, and no macOS host is verified in the current fleet.'),\n      (5, '5 · D5 — OpenCode workflow', 'Remove the comment-triggered OpenCode workflow from the default branch. If it must remain, stop and commission a separate fail-closed security design.', 'Approve removal or explicitly choose secure retention.', 'The current mutable third-party action, secret, OIDC permission, and missing trusted-caller check create an unevidenced boundary.')\n)\nSELECT decision_order, decision, recommended_default, owner_action, reason\nFROM owner_decisions\nORDER BY decision_order;",
+          "tables_used": [
+            "owner_decisions (CTE)"
+          ],
+          "filters": [
+            "M0 and D1–D5 only.",
+            "All rows remain advisory human-gated decisions."
+          ],
+          "metric_definitions": [
+            "Decision order is a reading order, not a priority score or measured rank."
+          ]
+        }
+      },
+      {
+        "id": "unit-economics-notebook",
+        "label": "Executed Hermes owner unit-economics notebook",
+        "path": "docs/mobile/business-case/hermes-unit-economics.ipynb"
+      },
+      {
+        "id": "production-plan",
+        "label": "Hermes Journal production game plan",
+        "path": "docs/mobile/PRODUCTION_GAME_PLAN.md"
+      },
+      {
+        "id": "product-blueprint",
+        "label": "Hermes Journal product and technical blueprint",
+        "path": "docs/mobile/PRODUCT_BLUEPRINT.md"
+      },
+      {
+        "id": "public-license",
+        "label": "Hermes MIT license at public main",
+        "href": "https://github.com/Ayyitskevin/Hermes/blob/f7e29292161676605ef151d0ef066fba4c720c37/LICENSE"
+      },
+      {
+        "id": "osi-mit",
+        "label": "Open Source Initiative MIT License text",
+        "href": "https://opensource.org/license/mit"
+      },
+      {
+        "id": "apple-program",
+        "label": "Apple Developer Program pricing and fees",
+        "href": "https://developer.apple.com/programs/whats-included/"
+      },
+      {
+        "id": "apple-small-business",
+        "label": "App Store Small Business Program",
+        "href": "https://developer.apple.com/app-store/small-business-program/"
+      },
+      {
+        "id": "apple-subscriptions",
+        "label": "Apple auto-renewable subscription proceeds",
+        "href": "https://developer.apple.com/help/app-store-connect/manage-subscriptions/offer-auto-renewable-subscriptions/"
+      },
+      {
+        "id": "apple-requirements",
+        "label": "Apple current App Store upload requirements",
+        "href": "https://developer.apple.com/news/upcoming-requirements/"
+      },
+      {
+        "id": "market-review",
+        "label": "Official TradeZella, Kyra, TradingEdge Mobile, Trading Journal: Vault, and Trade Buddy pricing observations",
+        "href": "https://www.tradezella.com/pricing"
+      }
+    ]
+  },
+  "snapshot": {
+    "version": 1,
+    "status": "ready",
+    "generatedAt": "2026-07-30T23:19:20-04:00",
+    "datasets": {
+      "headline": [
+        {
+          "units_999_15": 1425,
+          "units_2999_15": 475,
+          "units_3999_15": 356,
+          "connect_avg_active_15": 198.1
+        }
+      ],
+      "price_scenarios": [
+        {
+          "price_order": 9,
+          "price_label": "$9.99",
+          "price_usd": 9.99,
+          "commission_scenario": "Approved Small Business (15%)",
+          "commission_rate_pct": 15,
+          "per_unit_proceeds_usd": 8.4915,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 1425,
+          "monthly_units_required": 118.8,
+          "annual_gross_billings_usd": 14235.75
+        },
+        {
+          "price_order": 9,
+          "price_label": "$9.99",
+          "price_usd": 9.99,
+          "commission_scenario": "Standard paid-app rate (30%)",
+          "commission_rate_pct": 30,
+          "per_unit_proceeds_usd": 6.993,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 1731,
+          "monthly_units_required": 144.3,
+          "annual_gross_billings_usd": 17292.69
+        },
+        {
+          "price_order": 19,
+          "price_label": "$19.99",
+          "price_usd": 19.99,
+          "commission_scenario": "Approved Small Business (15%)",
+          "commission_rate_pct": 15,
+          "per_unit_proceeds_usd": 16.9915,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 713,
+          "monthly_units_required": 59.4,
+          "annual_gross_billings_usd": 14252.87
+        },
+        {
+          "price_order": 19,
+          "price_label": "$19.99",
+          "price_usd": 19.99,
+          "commission_scenario": "Standard paid-app rate (30%)",
+          "commission_rate_pct": 30,
+          "per_unit_proceeds_usd": 13.993,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 865,
+          "monthly_units_required": 72.1,
+          "annual_gross_billings_usd": 17291.35
+        },
+        {
+          "price_order": 29,
+          "price_label": "$29.99",
+          "price_usd": 29.99,
+          "commission_scenario": "Approved Small Business (15%)",
+          "commission_rate_pct": 15,
+          "per_unit_proceeds_usd": 25.4915,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 475,
+          "monthly_units_required": 39.6,
+          "annual_gross_billings_usd": 14245.25
+        },
+        {
+          "price_order": 29,
+          "price_label": "$29.99",
+          "price_usd": 29.99,
+          "commission_scenario": "Standard paid-app rate (30%)",
+          "commission_rate_pct": 30,
+          "per_unit_proceeds_usd": 20.993,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 577,
+          "monthly_units_required": 48.1,
+          "annual_gross_billings_usd": 17304.23
+        },
+        {
+          "price_order": 39,
+          "price_label": "$39.99",
+          "price_usd": 39.99,
+          "commission_scenario": "Approved Small Business (15%)",
+          "commission_rate_pct": 15,
+          "per_unit_proceeds_usd": 33.9915,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 356,
+          "monthly_units_required": 29.7,
+          "annual_gross_billings_usd": 14236.44
+        },
+        {
+          "price_order": 39,
+          "price_label": "$39.99",
+          "price_usd": 39.99,
+          "commission_scenario": "Standard paid-app rate (30%)",
+          "commission_rate_pct": 30,
+          "per_unit_proceeds_usd": 27.993,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 433,
+          "monthly_units_required": 36.1,
+          "annual_gross_billings_usd": 17315.67
+        },
+        {
+          "price_order": 49,
+          "price_label": "$49.99",
+          "price_usd": 49.99,
+          "commission_scenario": "Approved Small Business (15%)",
+          "commission_rate_pct": 15,
+          "per_unit_proceeds_usd": 42.4915,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 285,
+          "monthly_units_required": 23.8,
+          "annual_gross_billings_usd": 14247.15
+        },
+        {
+          "price_order": 49,
+          "price_label": "$49.99",
+          "price_usd": 49.99,
+          "commission_scenario": "Standard paid-app rate (30%)",
+          "commission_rate_pct": 30,
+          "per_unit_proceeds_usd": 34.993,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 346,
+          "monthly_units_required": 28.8,
+          "annual_gross_billings_usd": 17296.54
+        }
+      ],
+      "target_scenarios": [
+        {
+          "sort_order": 6015,
+          "price_label": "$29.99",
+          "commission_scenario": "Approved Small Business (15%)",
+          "monthly_contribution_target_usd": 500,
+          "annual_contribution_target_usd": 6000,
+          "annual_units_required": 240,
+          "monthly_units_required": 20.0
+        },
+        {
+          "sort_order": 6030,
+          "price_label": "$29.99",
+          "commission_scenario": "Standard paid-app rate (30%)",
+          "monthly_contribution_target_usd": 500,
+          "annual_contribution_target_usd": 6000,
+          "annual_units_required": 291,
+          "monthly_units_required": 24.3
+        },
+        {
+          "sort_order": 12015,
+          "price_label": "$29.99",
+          "commission_scenario": "Approved Small Business (15%)",
+          "monthly_contribution_target_usd": 1000,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 475,
+          "monthly_units_required": 39.6
+        },
+        {
+          "sort_order": 12030,
+          "price_label": "$29.99",
+          "commission_scenario": "Standard paid-app rate (30%)",
+          "monthly_contribution_target_usd": 1000,
+          "annual_contribution_target_usd": 12000,
+          "annual_units_required": 577,
+          "monthly_units_required": 48.1
+        },
+        {
+          "sort_order": 24015,
+          "price_label": "$29.99",
+          "commission_scenario": "Approved Small Business (15%)",
+          "monthly_contribution_target_usd": 2000,
+          "annual_contribution_target_usd": 24000,
+          "annual_units_required": 946,
+          "monthly_units_required": 78.8
+        },
+        {
+          "sort_order": 24030,
+          "price_label": "$29.99",
+          "commission_scenario": "Standard paid-app rate (30%)",
+          "monthly_contribution_target_usd": 2000,
+          "annual_contribution_target_usd": 24000,
+          "annual_units_required": 1148,
+          "monthly_units_required": 95.7
+        }
+      ],
+      "market_rows": [
+        {
+          "market_order": 1,
+          "product": "TradeZella",
+          "price": "$35/$59/$99 monthly; $315/$531/$891 annually",
+          "model": "Hosted premium suite",
+          "implication": "Premium ceiling, not Hermes's direct price anchor.",
+          "source_url": "https://help.tradezella.com/en/articles/8911582-our-pricing",
+          "positioning": "Hosted premium suite. Premium ceiling, not Hermes's direct price anchor."
+        },
+        {
+          "market_order": 2,
+          "product": "Kyra",
+          "price": "Free Core; $4.99/month or $39.99/year Premium",
+          "model": "Native/local with optional subscription",
+          "implication": "Hermes competes with a capable $0 entry tier.",
+          "source_url": "https://apps.apple.com/us/app/kyra-trading-journal-pnl/id6762421856",
+          "positioning": "Native/local with optional subscription. Hermes competes with a capable $0 entry tier."
+        },
+        {
+          "market_order": 3,
+          "product": "TradingEdge Mobile",
+          "price": "14-day trial; $9.99 one-time",
+          "model": "Native/local one-time purchase",
+          "implication": "$9.99 private/native is exact market parity.",
+          "source_url": "https://apps.apple.com/us/app/tradingedge-mobile/id6757163482",
+          "positioning": "Native/local one-time purchase. $9.99 private/native is exact market parity."
+        },
+        {
+          "market_order": 4,
+          "product": "Trading Journal: Vault",
+          "price": "$3.99 one-time",
+          "model": "Native/local paid download",
+          "implication": "Low-price privacy is already crowded.",
+          "source_url": "https://apps.apple.com/us/app/trading-journal-vault/id6761550736",
+          "positioning": "Native/local paid download. Low-price privacy is already crowded."
+        },
+        {
+          "market_order": 5,
+          "product": "Trade Buddy",
+          "price": "Free Core; $4.99/month, $24.99/year, or $99.99 lifetime",
+          "model": "Native/local freemium",
+          "implication": "Lifetime and recurring choices already coexist.",
+          "source_url": "https://apps.apple.com/us/app/trade-buddy-trade-journal/id6608968624",
+          "positioning": "Native/local freemium. Lifetime and recurring choices already coexist."
+        }
+      ],
+      "decision_rows": [
+        {
+          "decision_order": 0,
+          "decision": "0 · M0",
+          "recommended_default": "Proceed with the reversible M0 packet, but start no Stage 0 work until D5 records remove or retain.",
+          "owner_action": "Proceed or hold M0.",
+          "reason": "M0 repairs known response-loss, bundle, dependency, and CI truth gaps without authorizing native release or commerce; its exact execution packet requires the OpenCode disposition up front."
+        },
+        {
+          "decision_order": 1,
+          "decision": "1 · D1 — source/license",
+          "recommended_default": "Keep existing MIT history intact and use public-MIT paid App Store distribution through beta. Set any future proprietary cutoff only after IP counsel verifies rights.",
+          "owner_action": "Choose public MIT for beta or request counsel-led future proprietary planning.",
+          "reason": "The public grant is broad, the notice names “The Hermes Authors,” and repository evidence does not establish sole ownership or contributor assignment."
+        },
+        {
+          "decision_order": 2,
+          "decision": "2 · D2 — revenue/price",
+          "recommended_default": "Validate a one-time complete Core. Test $19.99, $29.99, and $39.99 research cells, with $29.99 as the primary economics cell; configure and promise no price yet.",
+          "owner_action": "Approve the one-time validation model and research cells, or supply a different range.",
+          "reason": "$9.99 is direct-market parity, not differentiation, and needs 1,425 annual sales for the modeled $12,000 contribution at 15%."
+        },
+        {
+          "decision_order": 3,
+          "decision": "3 · D3 — beta cohort",
+          "recommended_default": "Recruit 25 qualified prospects to land 20 activated stock/ETF testers; run separate five-person manual and CSV first-use cohorts before the remaining independent activations.",
+          "owner_action": "Approve the cohort and identify reachable recruiting channels.",
+          "reason": "Actual participant broker exports should determine the first two or three parser packs; market-share guesses should not."
+        },
+        {
+          "decision_order": 4,
+          "decision": "4 · D4 — native resources",
+          "recommended_default": "Hold M1 until a compatible Mac/Xcode 26 host, supported physical iPhone, Apple Account, and Developer Program status are named.",
+          "owner_action": "Confirm what already exists; authorize no hardware or service spend by implication.",
+          "reason": "Apple requires current Xcode/SDK tooling, and no macOS host is verified in the current fleet."
+        },
+        {
+          "decision_order": 5,
+          "decision": "5 · D5 — OpenCode workflow",
+          "recommended_default": "Remove the comment-triggered OpenCode workflow from the default branch. If it must remain, stop and commission a separate fail-closed security design.",
+          "owner_action": "Approve removal or explicitly choose secure retention.",
+          "reason": "The current mutable third-party action, secret, OIDC permission, and missing trusted-caller check create an unevidenced boundary."
+        }
+      ]
+    }
+  }
+}

@@ -67,6 +67,11 @@ The companion
 milestone into ordered, file-scoped Stage 0 work with reproducible acceptance
 evidence. It is a review artifact, not authorization to modify or publish the
 product branch.
+The validated
+[owner decision brief](docs/mobile/business-case/report.html) adds reproducible
+unit economics, the direct-market price check, the first 20-activated-tester
+cohort, and recommended M0/D1–D5 defaults. Its price cells, licensing guidance,
+native-resource plan, and security disposition remain human-gated.
 The source-backed
 [TradeZella capability benchmark and Hermes parity roadmap](docs/mobile/tradezella-parity/report.html)
 records the benefit translation, evidence limits, explicit dispositions, and
