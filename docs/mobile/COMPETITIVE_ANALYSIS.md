@@ -1,6 +1,14 @@
 # Hermes Journal competitive analysis
 
-Status: product research snapshot · verified 2026-07-17
+Status: product research snapshot · verified 2026-07-17 · **corrections pending**
+
+> **2026-08-21 review note.** This snapshot has two known gaps, recorded in
+> [the strategy review](STRATEGY_REVIEW_2026-08.md): it omits **TradeTally**
+> (Apache-2.0, self-host plus paid SaaS, a native iOS app, actively developed —
+> the most directly comparable open competitor), and its **Tradely** row
+> (App Store ID 6767981980) could not be corroborated. Every price and store
+> fact below is now over a month old. Reverify from an unrestricted network
+> before any public comparison or App Store metadata use.
 
 This report separates sourced product facts from Hermes strategy. Prices,
 entitlements, integration counts, and store availability change; reverify them
