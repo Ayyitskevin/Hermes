@@ -10,6 +10,10 @@ import {
   bindSetupPerformanceView,
   setupPerformanceSection,
 } from "./setup-performance-view";
+import {
+  bindSymbolPerformanceView,
+  symbolPerformanceSection,
+} from "./symbol-performance-view";
 
 type PlanAdherenceGroup = PlanAdherenceReport["groups"][number];
 type PlanAdherenceEvidence = PlanAdherenceGroup["evidence"][number];
@@ -242,6 +246,7 @@ export function reportsView(snapshot: JournalWorkspaceSnapshot): string {
     </div>
     ${planCheckSection(snapshot)}
     ${setupPerformanceSection(snapshot)}
+    ${symbolPerformanceSection(snapshot)}
     <article class="card chart-card"><div class="section-title"><div><p class="card-label">JOURNAL CURVE</p><h2>Cumulative result</h2></div><strong class="${resultClass(performance.netPnl)}">${escapeHtml(signedCurrency(performance.netPnl, snapshot.currencyCode))}</strong></div>${equityChart(snapshot)}</article>
   </section>`;
 }
@@ -251,6 +256,7 @@ export function bindReportsView(
   snapshot: JournalWorkspaceSnapshot,
 ): void {
   bindSetupPerformanceView(root, snapshot);
+  bindSymbolPerformanceView(root, snapshot);
   const planCheck = root.querySelector<HTMLElement>("[data-plan-check]");
   if (planCheck === null) return;
   const report = buildPlanAdherenceReport(snapshot);

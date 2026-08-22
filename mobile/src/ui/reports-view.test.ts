@@ -143,7 +143,7 @@ function workspaceWithEscapingAndExclusions(): JournalWorkspaceSnapshot {
 }
 
 describe("reports presentation", () => {
-  it("renders both versioned evidence reports with the existing headline context", () => {
+  it("renders the governed evidence reports with the existing headline context", () => {
     const html = reportsView(DEMO_WORKSPACE);
 
     expect(html).toContain('<section class="card plan-check-card" aria-labelledby="plan-check-title" data-plan-check>');
@@ -179,12 +179,22 @@ describe("reports presentation", () => {
     expect(html).toContain("5779276cbbc4278136f96bbaca167216c60b395cdad4a8bb4cf9c3b5f272601b");
     expect(html).toContain("stable setup-name code-unit order");
     expect(html).toContain("not a performance ranking or recommendation");
+    expect(html).toContain('data-symbol-performance');
+    expect(html).toContain('<h2 id="symbol-performance-title">Symbol breakdown</h2>');
+    expect(html).toContain("symbol-performance-report-v1");
+    expect(html).toContain("171cebb9fcb6de1352eca186309928c0a617eeb1c0d79409f9e213a3ffcf7d1d");
+    expect(html).toContain("stable symbol code-unit order");
+    expect(html).toContain("across the whole workspace");
     expect(html).toContain("JOURNAL CURVE");
     expect(html).not.toContain("data-review-trade=");
 
     for (const trade of DEMO_WORKSPACE.trades) {
       expect(html).toContain(`data-plan-check-trade="${trade.tradeSubjectId}"`);
       expect(html).toContain(`data-setup-performance-trade="${trade.tradeSubjectId}"`);
+    }
+    for (const symbol of ["AAPL", "AMD", "META", "MSFT", "NVDA"]) {
+      const trade = demoTrade(symbol);
+      expect(html).toContain(`data-symbol-performance-trade="${trade.tradeSubjectId}"`);
     }
   });
 
@@ -336,7 +346,10 @@ describe("reports presentation", () => {
     };
     const root = {
       querySelector(selector: string): unknown {
-        if (selector === "[data-setup-performance]") return null;
+        if (
+          selector === "[data-setup-performance]"
+          || selector === "[data-symbol-performance]"
+        ) return null;
         expect(selector).toBe("[data-plan-check]");
         return planCheck;
       },

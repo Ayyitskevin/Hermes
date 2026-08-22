@@ -1,6 +1,6 @@
 # Hermes Journal iOS product roadmap
 
-Status: active delivery roadmap · updated 2026-07-13
+Status: active delivery roadmap · updated 2026-07-14
 
 The authoritative product, audience, stack, pricing, and validation decisions
 live in [the product blueprint](PRODUCT_BLUEPRINT.md). This document tracks the
@@ -245,8 +245,9 @@ Delivered in the current vertical slice:
   stable setup-name code unit rather than outcome. It renders at most five
   groups per action and 25 contributors per group per evidence action, focuses
   the first newly revealed group, and links every included trade to evidence.
-  Existing archives retain all inputs; focused tests prove both governed
-  reports recompute identically after browser export and restore.
+  Existing archives retain all inputs; focused tests prove both
+  review-head-driven reports recompute identically after browser export and
+  restore.
 - Trade Browser Scope v1 derives an all-account or stable single-account view
   over optional inclusive workspace-local allocation/activity dates. Exact
   contribution P&L, trade, allocation, and day counts reconcile from calendar
@@ -255,7 +256,18 @@ Delivered in the current vertical slice:
   every card shows its account and separates scoped contribution from
   whole-trade P&L. Session state survives internal navigation and valid ledger
   refreshes, then resets on mode switch/reload. Dashboard headline/equity/review
-  and both governed reports intentionally remain whole-workspace.
+  and all governed reports intentionally remain whole-workspace.
+- Governed Symbol Breakdown v1 groups every closed trade with exact realized
+  P&L into one execution-derived exact symbol across the whole workspace.
+  Definition `symbol-performance-report-v1` is pinned by SHA-256
+  `171cebb9fcb6de1352eca186309928c0a617eeb1c0d79409f9e213a3ffcf7d1d`.
+  It reconciles open/partial and missing-realized exclusions, exact cash,
+  positive-win counts, and strict replay-compatible R coverage. Stable symbol
+  code-unit order replaces outcome rank; pages reveal at most five groups and
+  25 contributors per group, with focus and live-status behavior.
+  Account/date/day/search scope never changes the report. Existing archives
+  retain its inputs and a focused browser restore test proves exact
+  current-runtime recomputation without a schema/store/archive change.
 - Real SQL.js schema/repository tests plus browser import/rollback coverage. The
   2026-07-13 Slice B Linux gate passed 248 Vitest tests and 19 Playwright
   journeys.
@@ -349,8 +361,8 @@ tier-by-tier claim. Reverify before public comparative positioning.
 5. Written rights review before any broker sync, market-data, chart, replay, or backtest integration.
 
 Durable trade/day annotations, Trade Browser Scope v1, matching-runtime local
-restore, and the governed evidence-linked Plan Check and Setup Breakdown
-increments are implemented.
+restore, and the governed evidence-linked Plan Check, Setup Breakdown, and
+Symbol Breakdown increments are implemented.
 Native v3→v4 migration/relaunch and Daily Journal device acceptance, native
 restore acceptance, verified Delete All Data, remaining report families, and
 later attachment round-trip remain—not broker connectivity, hosted sync,

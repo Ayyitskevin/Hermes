@@ -1,6 +1,6 @@
 # Hermes Journal product and technical blueprint
 
-Status: authoritative mobile product blueprint · 2026-07-13
+Status: authoritative mobile product blueprint · 2026-07-14
 
 ## Executive decision
 
@@ -315,7 +315,7 @@ attachments, and report digests in airplane mode.
 
 ### Slice D — insight and mobile depth
 
-Five bounded Slice D increments are implemented in the current workspace. The
+Six bounded Slice D increments are implemented in the current workspace. The
 first is an offline plan-adherence report over the current projection and
 current saved review heads. A completed closed trade with exact realized P&L is
 classified as
@@ -355,7 +355,8 @@ stable subject ID and renders at most 25 contributors per action. Copy
 discloses scope, exclusions, rounding, ordering, and its non-causal,
 non-predictive, non-advisory boundary.
 This report is also derived-only, and a dedicated browser archive test proves
-both governed reports recompute identically after export and restore.
+the Plan Check and Setup Breakdown reports recompute identically after export
+and restore.
 
 The third increment turns Dashboard trading days into a bounded evidence
 drill-down in Trades. Calendar membership is derived from normalized allocation
@@ -392,12 +393,28 @@ whole-trade realized-to-date P&L. Search changes visible cards but never scope
 totals. State is session-only, survives internal navigation/refresh while
 valid, and resets on local/demo switches or reload. It scopes Trades and the
 Dashboard calendar only: headline metrics, equity, review progress, Plan Check,
-and Setup Breakdown remain whole-workspace. No schema, migration, journal
-store, archive, or report-definition version changed.
+Setup Breakdown, and Symbol Breakdown remain whole-workspace. No schema,
+migration, journal store, archive, or existing report-definition version
+changed.
+
+The sixth increment is governed Symbol Breakdown v1. Definition
+`symbol-performance-report-v1` is pinned by checksum
+`171cebb9fcb6de1352eca186309928c0a617eeb1c0d79409f9e213a3ffcf7d1d`.
+It excludes open or partial trades before trades without exact realized P&L,
+then conserves every remaining closed trade into exactly one
+execution-derived symbol label across the whole workspace. Cash totals remain
+canonical decimal strings; cash expectancy and strict replay-compatible R use
+12-decimal half-away division; zero is not a win. Symbol groups use stable
+code-unit order rather than outcome rank. At most five groups render per action
+and 25 contributors per group per evidence action; evidence uses traded date
+descending then stable trade-subject ID and exposes account plus asset class.
+The Trade Browser does not rescope this v1 report. It is derived-only, changes no
+schema/store/archive shape, and recomputes identically from existing export
+inputs after matching-runtime restore.
 
 Still open in Slice D:
 
-- Drawdown, streak, time/day, symbol, direction, tag, mistake, emotion, and
+- Drawdown, streak, time/day, direction, tag, mistake, emotion, and
   remaining report families with reconciled drill-down, plus saved scope
   presets, persistent/report scope, and fuller account management.
 - Bounded screenshots, camera/photo flow, orphan cleanup, and export coverage.
@@ -534,10 +551,11 @@ across 26 files, 21 Playwright journeys, the production build, Capacitor iOS
 sync, dependency audit, native/lock drift check, and whitespace check.
 
 Slice C-B pairs the export manifest with current-schema, matching-runtime,
-empty-journal-only restore and idempotent exact-retry reconciliation. The five
+empty-journal-only restore and idempotent exact-retry reconciliation. The six
 Slice D increments add Plan Check, governed Setup Breakdown, allocation-day
-calendar evidence, Durable Daily Journal v1, and Trade Browser Scope v1. The
-four increments other than Daily Journal remain derived-only; Daily Journal
+calendar evidence, Durable Daily Journal v1, Trade Browser Scope v1, and
+governed Symbol Breakdown. The five increments other than Daily Journal remain
+derived-only; Daily Journal
 adds checksum-pinned schema v4 and browser payload v2 while preserving the
 outer archive version. Final integration
 counts and publication state belong in the active `docs/HANDOFF.md`; this

@@ -1,6 +1,6 @@
 # Hermes Journal local ledger contract
 
-Status: implemented execution + versioned trade/day review + derived trade-browser scope + local restore · 2026-07-14
+Status: implemented execution + versioned trade/day review + derived scope/reports + local restore · 2026-07-14
 
 This document describes the source-of-truth boundary for the iOS journal. The
 legacy desktop journal schema is not part of this contract.
@@ -219,9 +219,33 @@ Scope state is session-only: it is not stored in SQLite, browser journal state,
 exports, restores, or report archives. It survives internal navigation and
 valid ledger refreshes, resets on local/demo mode changes or reload, and affects
 Trades plus the Dashboard calendar only. Dashboard headline metrics, equity,
-review progress, Plan Check, and Setup Breakdown continue to consume the full
-workspace snapshot. This slice changes no schema, migration, store, archive,
-or governed report definition/version.
+review progress, Plan Check, Setup Breakdown, and Symbol Breakdown continue to
+consume the full workspace snapshot. This slice changes no schema, migration,
+store, archive, or governed report definition/version.
+
+## Derived symbol-performance report
+
+Symbol Breakdown v1 adds no stored report facts or second source of truth. It
+consumes the current deterministic trade projection and includes each closed
+trade with exact realized P&L in exactly one group keyed by its exact symbol
+label. Open or partial trades and trades without exact realized P&L are
+reconciled as separate exclusions in that order. The report is always
+whole-workspace; transient Trade Browser account, date, day, and search state
+never changes its cohort or totals.
+
+Definition `symbol-performance-report-v1` is pinned by SHA-256
+`171cebb9fcb6de1352eca186309928c0a617eeb1c0d79409f9e213a3ffcf7d1d`.
+Net P&L sums canonical decimal strings. Cash expectancy divides the exact group
+sum by group count, and average R accepts only replay-matching
+`result-r-v1` evidence; both means round half away from zero at 12 decimal
+places. Zero is not a win. Groups use symbol code-unit order rather than
+performance rank, while evidence uses traded date descending then stable trade
+subject ID. UI pages expose at most five groups and 25 contributors per action,
+including account and asset-class context.
+
+The report changes no schema, migration, store, archive, or existing report
+definition. Current archives already retain every input; matching-runtime
+restore recomputes exact report equality from the restored ledger.
 
 ## Rollback
 
@@ -388,6 +412,11 @@ multi-account identity, inclusive multi-day/leap/zero-P&L scope, fractional
 exact sums and counts, stale-day fail-closed handling, tampered-evidence
 rejection, report isolation, session retention/reset, real activity-month
 navigation, invalid-range recovery, focus visibility, and 320px/200% reflow.
+Symbol Breakdown coverage pins its definition checksum, exclusion conservation,
+exact fractional cash/R math, hostile-R rejection, cross-account grouping,
+stable group/evidence order, escaping, bounded disclosure, whole-workspace
+scope isolation, export/restore equality, offline behavior, focus, and
+320px/200% reflow.
 Native Files selection, lifecycle/interruption,
 Daily Journal relaunch and migration, low-storage, near-limit memory, VoiceOver,
 and physical-device SQLCipher behavior remain unverified.

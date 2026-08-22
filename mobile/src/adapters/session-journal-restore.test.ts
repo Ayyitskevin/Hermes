@@ -21,6 +21,7 @@ import type { PreparedJournalRestore } from "../application/journal-restore";
 import { workspaceSnapshotFromLedger } from "../application/workspace-snapshot";
 import { buildPlanAdherenceReport } from "../core/plan-adherence-report";
 import { buildSetupPerformanceReport } from "../core/setup-performance-report";
+import { buildSymbolPerformanceReport } from "../core/symbol-performance-report";
 import {
   sessionJournalLedgerFromPayload,
   sessionJournalReportSha256,
@@ -171,16 +172,19 @@ describe("browser session user-data restore", () => {
       const beforeSnapshot = workspaceSnapshotFromLedger(await source.store.load());
       const beforePlan = buildPlanAdherenceReport(beforeSnapshot);
       const beforeSetup = buildSetupPerformanceReport(beforeSnapshot);
+      const beforeSymbol = buildSymbolPerformanceReport(beforeSnapshot);
       const prepared = await destination.prepareUserDataRestore(source.contents);
       await destination.commitUserDataRestore(prepared);
       const afterSnapshot = workspaceSnapshotFromLedger(await destination.load());
       const afterPlan = buildPlanAdherenceReport(afterSnapshot);
       const afterSetup = buildSetupPerformanceReport(afterSnapshot);
+      const afterSymbol = buildSymbolPerformanceReport(afterSnapshot);
       expect(afterSnapshot.calendar).toEqual(beforeSnapshot.calendar);
       expect(afterSnapshot.dailyJournal).toEqual(beforeSnapshot.dailyJournal);
 
       expect(afterPlan).toEqual(beforePlan);
       expect(afterSetup).toEqual(beforeSetup);
+      expect(afterSymbol).toEqual(beforeSymbol);
       expect(afterPlan.metadata.includedTradeCount).toBe(1);
       expect(afterPlan.groups[0]).toMatchObject({
         classification: "followed",
@@ -205,6 +209,23 @@ describe("browser session user-data restore", () => {
         rTradeCount: 1,
       });
       expect(afterSetup.groups[0]?.evidence[0]).toMatchObject({
+        symbol: "NVDA",
+        resultPnlExact: "15",
+        resultRExact: "1.5",
+      });
+      expect(afterSymbol.metadata.includedTradeCount).toBe(1);
+      expect(afterSymbol.groups).toHaveLength(1);
+      expect(afterSymbol.groups[0]).toMatchObject({
+        symbol: "NVDA",
+        tradeCount: 1,
+        winCount: 1,
+        netPnlExact: "15",
+        cashExpectancyExact: "15",
+        averageRExact: "1.5",
+        rTradeCount: 1,
+      });
+      expect(afterSymbol.groups[0]?.evidence[0]).toMatchObject({
+        accountLabel: "Primary brokerage",
         symbol: "NVDA",
         resultPnlExact: "15",
         resultRExact: "1.5",

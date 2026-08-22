@@ -118,6 +118,11 @@ submission-ready product:
   setup-name code-unit order rather than performance rank, and progressively
   renders pages of five setup groups and 25 contributors per group without
   claiming causation, prediction, or advice.
+- A checksum-pinned offline Symbol Breakdown over all closed trades with exact
+  realized P&L. It groups the whole workspace by exact execution-derived symbol,
+  preserves exact cash and strict replay-compatible R coverage, exposes account
+  and asset-class evidence, and uses stable code-unit order plus bounded
+  drill-down without ranking symbols or predicting outcomes.
 - Trade Browser Scope v1 uses stable account IDs plus optional inclusive
   workspace-local allocation/activity dates to derive exact scoped P&L, trade,
   allocation, and activity-day evidence. Dashboard month navigation visits
@@ -126,7 +131,8 @@ submission-ready product:
   and keeps whole-trade realized-to-date P&L separate from scoped allocation
   contribution. Search changes card visibility only. Scope is session-only and
   affects Trades plus the Dashboard calendar; headline metrics, equity, review
-  progress, Plan Check, and Setup Breakdown remain whole-workspace.
+  progress, Plan Check, Setup Breakdown, and Symbol Breakdown remain
+  whole-workspace.
 - Working trade search and fixed-fractional position sizing.
 - Safe-area, keyboard/focus, reduced-motion, Dynamic Type, and 44-point control coverage.
 - CI for locked dependencies, types, unit tests, browser flows, production build,
@@ -144,7 +150,7 @@ older browser payloads and pre-v4 native table sets; a pre-release legacy file
 must first be restored by its exact old runtime, then opened/migrated and
 exported again with the current build. Attachments, Delete All Data, saved scope
 presets, persistent/report scoping, full account management, and the remaining
-report families remain Phase 1 work. Native v3→v4 migration,
+non-symbol report families remain Phase 1 work. Native v3→v4 migration,
 Daily Journal relaunch/export/restore, VoiceOver, and small-screen behavior
 still require Mac/iPhone evidence.
 See [the iOS roadmap](docs/mobile/IOS_ROADMAP.md) for the release sequence and
