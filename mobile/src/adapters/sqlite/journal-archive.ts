@@ -8,7 +8,7 @@ import type { SqlDatabase, SqlRow } from "../../application/sql-database";
 import { MOBILE_SCHEMA_MIGRATIONS, sha256Hex } from "./schema";
 
 export const SQLITE_JOURNAL_ARCHIVE_PAYLOAD_KIND = "sqlite-table-set" as const;
-export const SQLITE_JOURNAL_ARCHIVE_PAYLOAD_VERSION = 1 as const;
+export const SQLITE_JOURNAL_ARCHIVE_PAYLOAD_VERSION = 2 as const;
 
 /**
  * Pinned export-v1 coverage. A new schema table requires an explicit archive
@@ -55,7 +55,7 @@ export const SQLITE_JOURNAL_ARCHIVE_TABLES = Object.freeze([
 export type SqliteJournalArchiveTableName = typeof SQLITE_JOURNAL_ARCHIVE_TABLES[number];
 
 /**
- * Export-v1 column contracts generated from the v1-v4 migrations with
+ * Export-v1 column contracts generated from the v1-v5 migrations with
  * PRAGMA table_xinfo. Each digest covers ordered name, declared type,
  * nullability, primary-key position, SQL default, and hidden value.
  */

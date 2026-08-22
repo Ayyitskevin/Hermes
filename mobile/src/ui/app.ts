@@ -156,8 +156,9 @@ function equityChart(snapshot: JournalWorkspaceSnapshot): string {
 function compactTradeRow(trade: TradePreview, currency: string): string {
   const tone = resultClass(trade.resultPnl);
   const interim = hasInterimPartialMetrics(trade) ? "Interim partial · " : "";
+  const assetClass = trade.assetClass === "etf" ? "ETF" : "Stock";
   return `<article class="trade-row">
-    <div><strong>${escapeHtml(trade.symbol)}</strong><span>${escapeHtml(trade.setup)} · ${escapeHtml(trade.side)}</span></div>
+    <div><strong>${escapeHtml(trade.symbol)}</strong><span>${assetClass} · ${escapeHtml(trade.setup)} · ${escapeHtml(trade.side)}</span></div>
     <div class="numeric"><strong class="${tone}">${escapeHtml(signedCurrency(trade.resultPnl, currency))}</strong><span>${escapeHtml(interim)}${escapeHtml(signedR(trade.resultR, trade.status === "open" ? "Open" : "—"))} · ${escapeHtml(trade.sessionLabel.split(" · ")[0] ?? trade.sessionLabel)}</span></div>
   </article>`;
 }
@@ -276,11 +277,14 @@ function journalView(snapshot: JournalWorkspaceSnapshot): string {
         <button class="secondary-button" type="submit">Apply tag to selected</button>
       </form>`}
       <div class="journal-list review-queue-list">
-        ${queue.map((trade) => `<article class="card review-queue-item">
-          ${snapshot.provenance === "demo" ? "" : `<label class="review-select"><input type="checkbox" data-batch-review-subject value="${escapeHtml(trade.tradeSubjectId)}" /><span class="sr-only">Select ${escapeHtml(trade.symbol)}, ${escapeHtml(trade.sessionLabel)}, for batch tagging</span></label>`}
-          <div><span class="status-chip review-${trade.reviewStatus}">${escapeHtml(trade.reviewStatus)}</span><h3>${escapeHtml(trade.symbol)}</h3><p>${escapeHtml(trade.sessionLabel)} · ${escapeHtml(signedCurrency(trade.resultPnl, snapshot.currencyCode))}</p></div>
+        ${queue.map((trade) => {
+          const assetClass = trade.assetClass === "etf" ? "ETF" : "Stock";
+          return `<article class="card review-queue-item">
+          ${snapshot.provenance === "demo" ? "" : `<label class="review-select"><input type="checkbox" data-batch-review-subject value="${escapeHtml(trade.tradeSubjectId)}" /><span class="sr-only">Select ${escapeHtml(trade.symbol)} ${assetClass}, ${escapeHtml(trade.sessionLabel)}, for batch tagging</span></label>`}
+          <div><span class="status-chip review-${trade.reviewStatus}">${escapeHtml(trade.reviewStatus)}</span><h3>${escapeHtml(trade.symbol)} · ${assetClass}</h3><p>${escapeHtml(trade.sessionLabel)} · ${escapeHtml(signedCurrency(trade.resultPnl, snapshot.currencyCode))}</p></div>
           ${reviewTradeAction(trade, trade.reviewStatus === "draft" ? "Continue draft" : "Review")}
-        </article>`).join("")}
+        </article>`;
+        }).join("")}
         ${queue.length === 0 ? `<article class="empty-state"><h2>Review queue clear</h2><p>Every closed trade has a completed, versioned reflection.</p></article>` : ""}
       </div>
     </section>

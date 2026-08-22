@@ -12,7 +12,11 @@ import {
   createJournalExportArtifact,
   parseJournalArchive,
 } from "../../application/journal-archive";
-import { prepareCsvImport } from "../../application/prepare-csv-import";
+import {
+  legacyImplicitStockCsvImportMappingMetadata,
+  legacyImplicitStockExecutionPayload,
+  prepareCsvImport,
+} from "../../application/prepare-csv-import";
 import {
   type DailyJournalEntryInput,
   prepareDailyJournalEntry,
@@ -27,7 +31,7 @@ import {
   tradeReviewBatchRevision,
   type TradeReviewInput,
 } from "../../application/prepare-trade-review";
-import { MOBILE_SCHEMA_MIGRATIONS } from "./schema";
+import { MOBILE_SCHEMA_MIGRATIONS, sha256Hex } from "./schema";
 import {
   SQLITE_JOURNAL_ARCHIVE_TABLES,
   type SqliteArchiveTable,
@@ -323,13 +327,17 @@ async function createHarness(runtime: JournalStoreRuntime = deterministicRuntime
   };
 }
 
-function preparedCsv(rawInput = ROUND_TRIP_CSV) {
+function preparedCsv(
+  rawInput = ROUND_TRIP_CSV,
+  defaultAssetClass: "stock" | "etf" = "stock",
+) {
   return prepareCsvImport({
     rawInput,
     sourceName: "fills.csv",
     accountName: "Main brokerage",
     timeZone: "America/New_York",
     defaultCurrency: "USD",
+    defaultAssetClass,
   });
 }
 
@@ -466,7 +474,7 @@ describe("SqliteJournalStore", () => {
         .rejects.toMatchObject({ conflict: { code: "workspace_changed" } });
       expect(await count(source.database, "daily_journal_entry_versions")).toBe(0);
 
-      const imported = await source.store.commitCsvImport(preparedCsv());
+      const imported = await source.store.commitCsvImport(preparedCsv(ROUND_TRIP_CSV, "etf"));
       const firstCommand = preparedDailyEntry("a");
       const first = await source.store.commitDailyJournalEntry(firstCommand);
       expect(first.ledger.dailyEntries).toEqual([
@@ -537,6 +545,10 @@ describe("SqliteJournalStore", () => {
       const prepared = await destination.store.prepareUserDataRestore(artifact.contents);
       const restored = await destination.store.commitUserDataRestore(prepared);
       expect(restored.ledger.dailyEntries).toEqual(afterRollback.dailyEntries);
+      expect(restored.ledger.instruments).toContainEqual(expect.objectContaining({
+        symbol: "AAPL",
+        assetClass: "etf",
+      }));
       expect(await count(destination.database, "daily_journal_entry_versions")).toBe(2);
       expect(await count(destination.database, "daily_journal_entry_heads")).toBe(1);
       expect((await destination.store.exportUserData()).archive.stateSha256)
@@ -748,7 +760,7 @@ describe("SqliteJournalStore", () => {
       const archive = parseJournalArchive(artifact.contents);
       expect(archive).toEqual(artifact.archive);
       expect(artifact.mediaType).toBe("application/vnd.hermes.journal+json");
-      expect(archive.payload).toMatchObject({ kind: "sqlite-table-set", version: 1 });
+      expect(archive.payload).toMatchObject({ kind: "sqlite-table-set", version: 2 });
       expect(archive.stateSha256).toMatch(/^[0-9a-f]{64}$/);
       expect(archive.reportSha256).toMatch(/^[0-9a-f]{64}$/);
 
@@ -773,8 +785,10 @@ describe("SqliteJournalStore", () => {
           source_kind: "generic_csv",
           source_name: "fills.csv",
           parser_id: "generic-csv",
-          parser_version: "1",
-          mapping_json: expect.stringContaining("\"timeZone\":\"America/New_York\""),
+          parser_version: "2",
+          mapping_json: expect.stringMatching(
+            /\"timeZone\":\"America\/New_York\".*\"assetClass\":\{\"contract\":\"csv-asset-class-v1\",\"default\":\"stock\",\"mappedColumn\":null\}/,
+          ),
         }),
       ]);
       expect(tableRows("import_source_rows")).toEqual(expect.arrayContaining([
@@ -956,7 +970,7 @@ describe("SqliteJournalStore", () => {
       expect(prepared.preview).toMatchObject({
         target: "empty",
         payloadKind: "sqlite-table-set",
-        payloadVersion: 1,
+        payloadVersion: 2,
         stateSha256: artifact.archive.stateSha256,
         reportSha256: artifact.archive.reportSha256,
         summary: artifact.archive.summary,
@@ -1599,6 +1613,128 @@ describe("SqliteJournalStore", () => {
     }
   });
 
+  it("commits mapped Stock/ETF rows as distinct instruments and rolls them back together", async () => {
+    const { database, store } = await createHarness();
+    const mixedCsv = "Execution ID,Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+      + "stock-spy,SPY,STOCK,BUY,1,500,USD,2026-07-01T13:30:00Z\n"
+      + "etf-spy,SPY,ETF,BUY,1,501,USD,2026-07-01T13:31:00Z";
+    try {
+      const committed = await store.commitCsvImport(preparedCsv(mixedCsv));
+
+      expect(committed.receipt).toMatchObject({ acceptedRows: 2, executionCount: 2 });
+      expect(await database.query(
+        "SELECT symbol, asset_class FROM instruments WHERE symbol = 'SPY' ORDER BY asset_class",
+      )).toEqual([
+        { symbol: "SPY", asset_class: "etf" },
+        { symbol: "SPY", asset_class: "stock" },
+      ]);
+      expect(committed.ledger.projection.trades).toHaveLength(2);
+
+      const rolledBack = await store.rollbackImport(
+        committed.receipt.id,
+        "Remove the mixed Stock/ETF file",
+      );
+      expect(rolledBack.executions).toEqual([]);
+      expect(rolledBack.projection.trades).toEqual([]);
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("atomically rejects external-ID and no-ID reclassification across asset classes", async () => {
+    const { database, store } = await createHarness();
+    const externalStock = "Execution ID,Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+      + "shared-id,SPY,STOCK,BUY,1,500,USD,2026-07-01T13:30:00Z";
+    const externalEtf = externalStock.replace(",STOCK,", ",ETF,");
+    const noIdStock = "Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+      + "QQQ,STOCK,BUY,1,400,USD,2026-07-01T13:31:00Z";
+    const noIdEtf = noIdStock.replace(",STOCK,", ",ETF,");
+    try {
+      await store.commitCsvImport(preparedCsv(externalStock));
+      await store.commitCsvImport(preparedCsv(noIdStock));
+      const before = await store.exportUserData();
+
+      await expect(store.commitCsvImport(preparedCsv(externalEtf, "etf")))
+        .rejects.toMatchObject({ conflict: { code: "execution_changed" } });
+      await expect(store.commitCsvImport(preparedCsv(noIdEtf, "etf")))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "execution_changed",
+            message: expect.stringMatching(/no-ID execution.*different asset class/i),
+          },
+        });
+
+      const after = await store.exportUserData();
+      expect(after.archive.stateSha256).toBe(before.archive.stateSha256);
+      expect((await store.load()).imports).toHaveLength(2);
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("replays active parser-v1 implicit-Stock receipts and payload hashes", async () => {
+    const { database, store } = await createHarness();
+    const legacyCsv = "Execution ID,Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+      + "legacy-fill,AAPL,STOCK,BUY,1,100,USD,2026-07-01T13:30:00Z";
+    const command = preparedCsv(legacyCsv);
+    try {
+      const original = await store.commitCsvImport(command);
+      const mapping = legacyImplicitStockCsvImportMappingMetadata(command);
+      const row = command.preview.rows[0];
+      if (mapping === null || row === undefined) throw new Error("Expected a legacy Stock fixture.");
+      const payload = legacyImplicitStockExecutionPayload(row);
+      if (payload === null) throw new Error("Expected a legacy Stock payload.");
+      const mappingJson = JSON.stringify(mapping);
+
+      // Convert the immutable fixture to the exact on-disk facts produced by parser v1,
+      // then restore the guards before exercising the current store.
+      await database.execute("DROP TRIGGER import_batches_reject_update");
+      await database.execute("DROP TRIGGER execution_sources_reject_update");
+      await database.run(
+        `UPDATE import_batches
+            SET parser_version = 1, mapping_json = ?, mapping_sha256 = ?`,
+        [mappingJson, sha256Hex(mappingJson)],
+      );
+      await database.run(
+        "UPDATE execution_sources SET source_payload_sha256 = ? WHERE source_kind = 'import'",
+        [sha256Hex(JSON.stringify(payload))],
+      );
+      await database.execute(
+        "CREATE TRIGGER import_batches_reject_update BEFORE UPDATE ON import_batches BEGIN SELECT RAISE(ABORT, 'import_batches is immutable'); END",
+      );
+      await database.execute(
+        "CREATE TRIGGER execution_sources_reject_update BEFORE UPDATE ON execution_sources BEGIN SELECT RAISE(ABORT, 'execution_sources is immutable'); END",
+      );
+
+      const exactRetry = await store.commitCsvImport(command);
+      expect(exactRetry).toMatchObject({ outcome: "duplicate", receipt: { id: original.receipt.id } });
+
+      const overlapping = prepareCsvImport({
+        rawInput: "Execution ID,Symbol,Side,Quantity,Price,Currency,Timestamp,Note\n"
+          + "legacy-fill,AAPL,BUY,1,100,USD,2026-07-01T13:30:00Z,same fill",
+        sourceName: "legacy-overlap.csv",
+        accountName: "Main brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+        defaultAssetClass: "stock",
+      });
+      const overlapResult = await store.commitCsvImport(overlapping);
+      expect(overlapResult).toMatchObject({
+        outcome: "committed",
+        receipt: { executionCount: 0, warningCount: 2 },
+      });
+      expect(overlapResult.ledger.executions).toHaveLength(1);
+      expect(await database.query(
+        "SELECT parser_version FROM import_batches ORDER BY imported_at_ms, id",
+      )).toEqual([{ parser_version: 1 }, { parser_version: 2 }]);
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
   it("returns the original receipt for an identical import without rebuilding", async () => {
     const { database, store } = await createHarness();
     try {
@@ -1675,6 +1811,7 @@ describe("SqliteJournalStore", () => {
         accountName: "Second brokerage",
         timeZone: "America/New_York",
         defaultCurrency: "USD",
+        defaultAssetClass: "stock",
       });
       const result = await store.commitCsvImport(secondAccount);
 

@@ -192,6 +192,7 @@ test("CSV preview commits exact executions and receipt rollback removes their pr
     mimeType: "text/csv",
     buffer: Buffer.from(csv),
   });
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.locator("#import-account").fill("Primary brokerage");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await expect(page.getByRole("heading", { name: "Ready to import" })).toBeVisible();
@@ -226,6 +227,7 @@ test("CSV preview commits exact executions and receipt rollback removes their pr
     mimeType: "text/csv",
     buffer: Buffer.from(csv),
   });
+  await page.locator("#import-asset-class").selectOption("stock");
   await expect(page.locator("#import-account")).toHaveValue("");
   await page.locator("#import-account").fill("Primary brokerage");
   await page.getByRole("button", { name: "Preview CSV" }).click();
@@ -239,6 +241,90 @@ test("CSV preview commits exact executions and receipt rollback removes their pr
   await page.getByRole("button", { name: "Dashboard", exact: true }).click();
   await expect(page.getByText("+$18.00", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("1 trade with realized P&L", { exact: false })).toBeVisible();
+});
+
+test("same-symbol mixed Stock/ETF rows stay explicit through review and queue controls", async ({ page }) => {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  await page.goto("/");
+  const csv = [
+    "execution_id,symbol,asset_class,side,quantity,price,currency,executed_at",
+    "spy-stock-in,SPY,STOCK,BTO,1,490,USD,2026-07-09T14:30:00Z",
+    "spy-stock-out,SPY,,STC,1,495,USD,2026-07-09T15:00:00Z",
+    "spy-in,SPY,ETF,BTO,1,500,USD,2026-07-09T15:30:00Z",
+    "spy-out,SPY,ETF,STC,1,505,USD,2026-07-09T16:00:00Z",
+    "",
+  ].join("\r\n");
+  await page.locator("#import-file").setInputFiles({
+    name: "mixed-assets.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await page.locator("#import-asset-class").selectOption("stock");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await page.getByRole("button", { name: "Preview CSV" }).click();
+
+  await expect(page.getByRole("heading", { name: "Ready to import" })).toBeVisible();
+  await expect(page.getByText("SPY · Stock", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("SPY · ETF", { exact: true }).first()).toBeVisible();
+  await expect(page.locator(".import-preview-card")).toContainText("Fallback asset class: Stock");
+  await page.getByRole("button", { name: "Import 4 executions" }).click();
+
+  const recentRows = page.locator(".trade-row").filter({ hasText: "SPY" });
+  await expect(recentRows.filter({ hasText: "Stock" })).toHaveCount(1);
+  await expect(recentRows.filter({ hasText: "ETF" })).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Trades", exact: true }).click();
+  const spyCards = page.locator(".trade-card").filter({
+    has: page.getByRole("heading", { name: "SPY", exact: true }),
+  });
+  const stock = spyCards.filter({
+    has: page.locator(".status-chip").filter({ hasText: /^Stock$/u }),
+  });
+  const etf = spyCards.filter({
+    has: page.locator(".status-chip").filter({ hasText: /^ETF$/u }),
+  });
+  await expect(stock).toHaveCount(1);
+  await expect(etf).toHaveCount(1);
+  await expect(stock.locator("[data-review-trade]")).toHaveAccessibleName(/SPY Stock/iu);
+  await expect(etf.locator("[data-review-trade]")).toHaveAccessibleName(/SPY ETF/iu);
+
+  await stock.locator("[data-review-trade]").click();
+  await expect(page.getByRole("dialog", { name: "SPY trade review · Stock" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await etf.locator("[data-review-trade]").click();
+  await expect(page.getByRole("dialog", { name: "SPY trade review · ETF" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  await page.getByRole("button", { name: "Journal", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "SPY · Stock" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "SPY · ETF" })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /Select SPY Stock/iu })).toHaveCount(1);
+  await expect(page.getByRole("checkbox", { name: /Select SPY ETF/iu })).toHaveCount(1);
+});
+
+test("unsupported mapped asset class blocks the batch with exact cell evidence", async ({ page }) => {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  await page.goto("/");
+  const csv = [
+    "execution_id,symbol,asset_class,side,quantity,price,currency,executed_at",
+    "option-in,SPY,OPTION,BTO,1,10,USD,2026-07-09T14:30:00Z",
+    "",
+  ].join("\r\n");
+  await page.locator("#import-file").setInputFiles({
+    name: "unsupported-class.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await page.locator("#import-asset-class").selectOption("stock");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await page.getByRole("button", { name: "Preview CSV" }).click();
+
+  await expect(page.getByRole("heading", { name: "Needs attention" })).toBeVisible();
+  await expect(page.locator(".issue-list")).toContainText(/csv invalid asset class/iu);
+  await expect(page.locator(".issue-evidence")).toContainText(
+    'CSV row 2 · source line 2 · column 3 · field Asset class (optional) · raw value "OPTION"',
+  );
+  await expect(page.locator("#commit-import")).toHaveCount(0);
 });
 
 test("editing import options invalidates a ready preview before commit", async ({ page }) => {
@@ -256,14 +342,27 @@ test("editing import options invalidates a ready preview before commit", async (
     buffer: Buffer.from(csv),
   });
   await page.getByRole("button", { name: "Preview CSV" }).click();
+  await expect(page.locator("#import-asset-class")).toBeFocused();
+  await expect(page.locator("#import-asset-class")).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#import-status")).toHaveText(
+    "Choose Stock or ETF as the fallback asset class.",
+  );
+  await page.locator("#import-asset-class").selectOption("stock");
+  await expect(page.locator("#import-status")).toHaveText(
+    "Stock fallback selected. Preview the CSV.",
+  );
+  await page.getByRole("button", { name: "Preview CSV" }).click();
   await expect(page.getByRole("button", { name: "Import 1 execution" })).toBeVisible();
 
-  await page.locator("#import-account").fill("Different brokerage");
+  await page.locator("#import-asset-class").selectOption("etf");
 
   await expect(page.getByRole("button", { name: "Import 1 execution" })).toHaveCount(0);
   await expect(page.getByRole("status")).toHaveText(
     "Import options changed. Preview the CSV again before committing.",
   );
+  await page.getByRole("button", { name: "Preview CSV" }).click();
+  await expect(page.getByText("AAPL · ETF", { exact: true })).toBeVisible();
+  await expect(page.getByText("Fallback asset class:")).toContainText("ETF");
 });
 
 test("the final required column mapping moves focus to the commit action", async ({ page }) => {
@@ -280,6 +379,7 @@ test("the final required column mapping moves focus to the commit action", async
     mimeType: "text/csv",
     buffer: Buffer.from(csv),
   });
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await expect(page.getByRole("heading", { name: "Needs attention" })).toBeVisible();
 
@@ -307,6 +407,7 @@ test("rolled-back receipts keep their own account and the next import requires a
       mimeType: "text/csv",
       buffer: Buffer.from(csvFor(symbol)),
     });
+    await page.locator("#import-asset-class").selectOption("stock");
   };
 
   await page.locator("#import-account").fill("Account Alpha");
@@ -329,4 +430,43 @@ test("rolled-back receipts keep their own account and the next import requires a
   await expect(page.locator(".import-history-row").filter({ hasText: "beta.csv" }))
     .toContainText("Account Beta");
   await expect(page.locator("#import-account")).toHaveValue("");
+});
+
+test("CSV asset-class selection and preview reflow at 320px with 200% text", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.addInitScript((key) => window.localStorage.setItem(key, "complete"), ONBOARDING_KEY);
+  await page.goto("/");
+  await page.evaluate(() => {
+    document.documentElement.dataset.testTextScale = "200";
+  });
+  const csv = [
+    "symbol,side,quantity,price,currency,executed_at",
+    "SPY,BUY,1,500,USD,2026-07-09T14:30:00Z",
+    "",
+  ].join("\r\n");
+  await page.locator("#import-file").setInputFiles({
+    name: "narrow-etf.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await page.locator("#import-asset-class").selectOption("etf");
+  await page.locator("#import-account").fill("Primary brokerage");
+  await page.getByRole("button", { name: "Preview CSV" }).click();
+  await expect(page.getByText("SPY · ETF", { exact: true })).toBeVisible();
+
+  const layout = await page.evaluate(() => ({
+    overflow: document.documentElement.scrollWidth - window.innerWidth,
+    targets: Array.from(document.querySelectorAll<HTMLElement>(
+      '#csv-import-form button, #csv-import-form input, #csv-import-form select',
+    )).filter((element) => element.getClientRects().length > 0).map((element) => ({
+      id: element.id,
+      width: element.getBoundingClientRect().width,
+      height: element.getBoundingClientRect().height,
+    })),
+  }));
+  expect(layout.overflow).toBeLessThanOrEqual(1);
+  for (const target of layout.targets) {
+    expect(target.width, `${target.id} width`).toBeGreaterThanOrEqual(44);
+    expect(target.height, `${target.id} height`).toBeGreaterThanOrEqual(44);
+  }
 });

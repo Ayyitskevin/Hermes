@@ -62,7 +62,9 @@ Primary audience:
 Options, futures, forex, crypto, and prop-platform traders are discovery
 segments, not launch-audience claims. Hermes may target them only after explicit
 instrument contracts, parsers, multipliers, fees, and reconciliation fixtures
-exist; generic CSV rows are stock-only today.
+exist. Generic CSV now accepts explicit Stock/ETF rows, including mixed files,
+through a versioned asset-class mapping/fallback contract; it does not imply
+options, futures, forex, or crypto file support.
 
 Core jobs:
 
@@ -122,7 +124,7 @@ pricing also requires explicit owner approval.
 
 | Capability | Core launch | Later local | Connect candidate |
 |---|---|---|---|
-| Manual executions and generic CSV | Stock/ETF manual; stock-only generic CSV | Asset-class mapping and broker parser packs | Read-only scheduled imports |
+| Manual executions and generic CSV | Stock/ETF manual and generic CSV with explicit mapped/fallback class | Broker parser packs; options/futures/forex/crypto contracts | Read-only scheduled imports |
 | Exact fills, fees, partial exits, long/short | Exact fills; fees representable in declared currency minor units; stock/ETF contracts | Options/futures/forex/crypto contracts | Provider reconciliation |
 | Notes, setup/mistake/emotion tags, playbooks | Yes | Templates and richer review queues | Private mentor comments |
 | Core reports and drill-down | Currency metrics; percent/R only after versioned bases | Deeper comparisons and local insight feed | Cross-device aggregates |
@@ -281,8 +283,9 @@ never appear without their inspectable, versioned denominator.
   behavior, and a verification receipt.
 
 Slice C-B adds local-only, previewed restore for current
-`hermes-journal-export` v1 files. Native accepts only `sqlite-table-set` v1
-from the current migration set; its decoder verifies the envelope checksum,
+`hermes-journal-export` v1 files. Native accepts only `sqlite-table-set` v2
+from the schema-v5 migration set; table format v1 and the 35-table/280-column
+shape remain unchanged. Its decoder verifies the envelope checksum,
 all 35 tables and 280 pinned ordered columns, canonical rows and signed 64-bit
 integers, table/state digests, and a recomputed summary. Archive SQL is never
 executed, and live table-SQL hashes remain diagnostic.
@@ -293,7 +296,8 @@ recomputes table equality, report and summary equality, foreign keys, and
 archive, atomically rechecks that the destination is empty, verifies inside the
 transaction, and verifies the committed state again. An exact already-restored
 state is an idempotent retry; different nonempty state is never merged or
-overwritten. Browser development accepts only `browser-session-state` v2,
+overwritten. Browser development accepts only `browser-session-state` v3 with
+the unchanged inner state v2,
 validates a separate candidate before one atomic swap, and is not native
 recovery evidence.
 
@@ -305,10 +309,12 @@ and Files, interruption/lifecycle, low-storage, and near-limit memory behavior
 remain native gates. Delete All Data remains unavailable.
 
 Compatibility is intentionally exact-runtime during this pre-release phase.
-The current build rejects browser v1 and pre-v4 native table sets; a legacy
-file must first be restored by its exact old runtime, then the live journal
-opened/migrated and exported again. On-device v3→v4 migration is implemented,
-but retained-data/interruption proof remains a Mac/iPhone release gate.
+The current build rejects browser payloads before v3 and native payloads before
+`sqlite-table-set` v2, including schema-v4 archives. A pre-v5 live native
+database migrates forward in place; an older archive payload requires its exact
+old runtime before a new current-runtime export can be created. On-device
+v3→v4 and v4→v5 migrations are implemented, but retained-data/interruption
+proof remains a Mac/iPhone release gate.
 
 Exit: export → delete → restore reproduces the same ledger, annotations,
 attachments, and report digests in airplane mode.
@@ -538,11 +544,13 @@ empty-journal-only restore and idempotent exact-retry reconciliation. The five
 Slice D increments add Plan Check, governed Setup Breakdown, allocation-day
 calendar evidence, Durable Daily Journal v1, and Trade Browser Scope v1. The
 four increments other than Daily Journal remain derived-only; Daily Journal
-adds checksum-pinned schema v4 and browser payload v2 while preserving the
-outer archive version. Final integration
+adds checksum-pinned schema v4, and generic CSV asset-class support adds the
+receipt-only schema-v5 downgrade fence, native payload v2, and browser payload
+v3 while preserving the outer archive, native table-format, and browser inner
+state versions. Final integration
 counts and publication state belong in the active `docs/HANDOFF.md`; this
 blueprint does not duplicate unfinalized evidence. Native restore acceptance on
-a Mac/iPhone, v3→v4 retained-data migration and Daily Journal lifecycle/device
+a Mac/iPhone, v3→v4 and v4→v5 retained-data migration and Daily Journal lifecycle/device
 acceptance, verified Delete All Data, the remaining reports, and later
 attachment round-trip remain open—not broker connectivity, hosted sync, Android,
 recurring AI, or legacy cockpit extraction.

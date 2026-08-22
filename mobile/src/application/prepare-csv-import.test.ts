@@ -3,7 +3,12 @@ import { describe, expect, it } from "vitest";
 import type { CsvHeaderMapping } from "../core/csv";
 import { JournalImportError, type PreparedCsvImport } from "./journal-store";
 import {
+  csvExecutionPayload,
+  csvImportMappingMetadata,
   csvImportRevision,
+  legacyImplicitStockCsvImportMappingMetadata,
+  legacyImplicitStockCsvImportRevision,
+  legacyImplicitStockExecutionPayload,
   prepareCsvImport,
   verifyPreparedCsvImport,
 } from "./prepare-csv-import";
@@ -19,6 +24,7 @@ function prepare(overrides: Partial<Parameters<typeof prepareCsvImport>[0]> = {}
     accountName: "Main brokerage",
     timeZone: "America/New_York",
     defaultCurrency: "usd",
+    defaultAssetClass: "stock",
     ...overrides,
   });
 }
@@ -41,6 +47,7 @@ function withoutRevision(command: PreparedCsvImport) {
     accountName: command.accountName,
     timeZone: command.timeZone,
     defaultCurrency: command.defaultCurrency,
+    defaultAssetClass: command.defaultAssetClass,
     rawInput: command.rawInput,
     mapping: command.mapping,
     preview: command.preview,
@@ -55,9 +62,11 @@ describe("CSV import preparation", () => {
     expect(first.sourceName).toBe("broker-export.csv");
     expect(first.accountName).toBe("Main brokerage");
     expect(first.defaultCurrency).toBe("USD");
+    expect(first.defaultAssetClass).toBe("stock");
     expect(first.mapping).toBeNull();
     expect(first.preview.status).toBe("ready");
     expect(first.preview.validRows).toBe(2);
+    expect(first.preview.rows.map((row) => row.assetClass)).toEqual(["stock", "stock"]);
     expect(first.revision).toMatch(/^[a-f0-9]{64}$/);
     expect(second).toEqual(first);
     expect(csvImportRevision(withoutRevision(first))).toBe(first.revision);
@@ -104,6 +113,100 @@ describe("CSV import preparation", () => {
     ]));
     const error = expectPreviewChanged(() => verifyPreparedCsvImport(prepared));
     expect(error.conflict.issues).toEqual(prepared.preview.issues);
+  });
+
+  it("prepares a mixed Stock/ETF file with mapped classes and a visible fallback", () => {
+    const prepared = prepare({
+      defaultAssetClass: "etf",
+      rawInput: "Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+        + "AAPL,STOCK,BUY,1,100,USD,2026-07-01T13:30:00Z\n"
+        + "SPY,ETF,BUY,1,500,USD,2026-07-01T13:31:00Z\n"
+        + "QQQ,,BUY,1,400,USD,2026-07-01T13:32:00Z",
+    });
+
+    expect(prepared.preview.status).toBe("ready");
+    expect(prepared.preview.rows.map((row) => [row.symbol, row.assetClass])).toEqual([
+      ["AAPL", "stock"],
+      ["SPY", "etf"],
+      ["QQQ", "etf"],
+    ]);
+    expect(csvImportMappingMetadata(prepared)).toMatchObject({
+      assetClass: {
+        contract: "csv-asset-class-v1",
+        default: "etf",
+        mappedColumn: 1,
+      },
+    });
+    expect(verifyPreparedCsvImport(prepared)).toEqual(prepared);
+  });
+
+  it("keeps unsupported mapped classes non-committable", () => {
+    const prepared = prepare({
+      rawInput: "Symbol,Asset Class,Side,Quantity,Price,Timestamp\n"
+        + "AAPL,OPTION,BUY,1,100,2026-07-01T13:30:00Z",
+    });
+
+    expect(prepared.preview.status).toBe("invalid");
+    expect(prepared.preview.issues).toContainEqual(expect.objectContaining({
+      code: "csv_invalid_asset_class",
+      rawValue: "OPTION",
+    }));
+    expectPreviewChanged(() => verifyPreparedCsvImport(prepared));
+  });
+
+  it("pins the exact pre-contract implicit-Stock revision, metadata, and row payload", () => {
+    const prepared = prepare();
+    const firstRow = prepared.preview.rows[0];
+    if (firstRow === undefined) throw new Error("Expected a preview row");
+
+    expect(legacyImplicitStockCsvImportRevision(prepared)).toBe(
+      "d96858a4fda15160c31d17163b47d480f86998c338ea1584c77ceb88f410d131",
+    );
+    expect(legacyImplicitStockCsvImportMappingMetadata(prepared)).toEqual({
+      columns: {},
+      timeZone: "America/New_York",
+      defaultCurrency: "USD",
+    });
+    expect(legacyImplicitStockExecutionPayload(firstRow)).toEqual({
+      executionId: null,
+      symbol: "AAPL",
+      side: "buy",
+      positionEffect: "open",
+      quantity: "2.5",
+      price: "100.25",
+      fee: "0.1",
+      currency: "USD",
+      executedAt: "2026-07-01T13:30:00Z",
+    });
+    expect(csvExecutionPayload(firstRow)).toEqual({
+      ...legacyImplicitStockExecutionPayload(firstRow),
+      assetClass: "stock",
+      assetClassContract: "csv-asset-class-v1",
+    });
+
+    const etf = prepare({ defaultAssetClass: "etf" });
+    expect(legacyImplicitStockCsvImportRevision(etf)).toBeNull();
+    expect(legacyImplicitStockCsvImportMappingMetadata(etf)).toBeNull();
+  });
+
+  it("reconstructs parser-v1 exact replay when a newly recognized class header was ignored", () => {
+    const prepared = prepare({
+      rawInput: "Execution ID,Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+        + "legacy-fill,AAPL,STOCK,BUY,1,100,USD,2026-07-01T13:30:00Z",
+    });
+
+    expect(prepared.preview.mapping?.assetClass).toBe(2);
+    expect(prepared.preview.rows).toEqual([
+      expect.objectContaining({ symbol: "AAPL", assetClass: "stock" }),
+    ]);
+    expect(legacyImplicitStockCsvImportRevision(prepared)).toBe(
+      "25ee5cb318371d2084f429adc2602205e46be33a7df7963bd43f7ff506f3efb1",
+    );
+    expect(legacyImplicitStockCsvImportMappingMetadata(prepared)).toEqual({
+      columns: {},
+      timeZone: "America/New_York",
+      defaultCurrency: "USD",
+    });
   });
 
   it("requires all accepted executions to use the workspace currency", () => {
@@ -219,6 +322,7 @@ describe("CSV import preparation", () => {
     const mutableMapping = {
       executionId: null,
       symbol: 0,
+      assetClass: null,
       side: 1,
       quantity: 2,
       price: 3,
@@ -252,6 +356,10 @@ describe("CSV preview revision verification", () => {
       ...prepared,
       accountName: "Another account",
     }));
+    expectPreviewChanged(() => verifyPreparedCsvImport({
+      ...prepared,
+      defaultAssetClass: "etf",
+    }));
   });
 
   it("detects canonical row, issue, count, and raw-record preview drift", () => {
@@ -269,6 +377,13 @@ describe("CSV preview revision verification", () => {
       preview: {
         ...prepared.preview,
         rows: [changedRow, ...prepared.preview.rows.slice(1)],
+      },
+    }));
+    expectPreviewChanged(() => verifyPreparedCsvImport({
+      ...prepared,
+      preview: {
+        ...prepared.preview,
+        rows: [{ ...firstRow, assetClass: "etf" }, ...prepared.preview.rows.slice(1)],
       },
     }));
     expectPreviewChanged(() => verifyPreparedCsvImport({

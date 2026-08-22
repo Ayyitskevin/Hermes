@@ -576,6 +576,7 @@ p { line-height: 1.55; }
 .mapping-details .field-grid { margin-top: .75rem; }
 .issue-list { margin: 0; padding-left: 1.2rem; color: var(--muted); display: grid; gap: .45rem; font-size: .78rem; }
 .issue-list strong { font-family: "B612 Mono", monospace; font-size: .68rem; text-transform: uppercase; }
+.issue-evidence { display: block; margin-top: .2rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .import-history-row { display: grid; gap: .6rem; }
 .import-history-row p { margin: 0; color: var(--muted); font-size: .8rem; }
 .manual-capture-card { display: grid; gap: .75rem; border-color: rgb(155 124 255 / 25%); }

@@ -1,4 +1,5 @@
 import type {
+  CsvAssetClass,
   CsvHeaderMapping,
   CsvPreviewIssue,
   GenericCsvPreview,
@@ -154,6 +155,7 @@ export interface PreparedCsvImport {
   readonly accountName: string;
   readonly timeZone: string;
   readonly defaultCurrency: string;
+  readonly defaultAssetClass: CsvAssetClass;
   readonly rawInput: string;
   readonly mapping: CsvHeaderMapping | null;
   readonly preview: GenericCsvPreview;

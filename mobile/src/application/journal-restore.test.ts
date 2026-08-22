@@ -16,7 +16,7 @@ function verifiedPreview(
     reportSha256: "c".repeat(64),
     exportedAtUs: "1800000000000000",
     payloadKind: "sqlite-table-set",
-    payloadVersion: 1,
+    payloadVersion: 2,
     target: "empty",
     summary: {
       workspaceName: "My Journal",
@@ -91,8 +91,19 @@ describe("prepared journal restore", () => {
 
   it("rejects invalid compatibility and count claims from adapters", () => {
     expect(() => createPreparedJournalRestore("archive", verifiedPreview({
+      payloadKind: "browser-session-state",
+      payloadVersion: 3,
+    }))).not.toThrow();
+    expect(() => createPreparedJournalRestore("archive", verifiedPreview({
       archiveSha256: "not-a-hash",
     }))).toThrow(/archive digest/i);
+    expect(() => createPreparedJournalRestore("archive", verifiedPreview({
+      payloadVersion: 1 as never,
+    }))).toThrow(/compatibility/i);
+    expect(() => createPreparedJournalRestore("archive", verifiedPreview({
+      payloadKind: "browser-session-state",
+      payloadVersion: 2,
+    }))).toThrow(/compatibility/i);
     expect(() => createPreparedJournalRestore("archive", verifiedPreview({
       payloadKind: "future-payload" as never,
     }))).toThrow(/compatibility/i);

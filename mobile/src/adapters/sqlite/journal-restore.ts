@@ -22,6 +22,7 @@ import {
   prepareDailyJournalEntry,
   validateDailyJournalIdentifier,
 } from "../../application/prepare-daily-journal";
+import { assertGenericCsvNoIdClassIsolation } from "../generic-csv-import-identity";
 
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const IDENTIFIER_PATTERN = /^[a-z][a-z0-9_]*$/;
@@ -486,6 +487,50 @@ function assertExecutionVersionChains(
   }
 }
 
+function assertRetainedNoIdClassIsolation(
+  tables: readonly SqliteArchiveTable[],
+): void {
+  const instruments = tableByName(tables, "instruments");
+  const executions = tableByName(tables, "executions");
+  const versions = tableByName(tables, "execution_versions");
+  const sources = tableByName(tables, "execution_sources");
+  const instrumentById = indexUniqueRows(instruments, "id");
+  const executionById = indexUniqueRows(executions, "id");
+  const versionById = indexUniqueRows(versions, "id");
+
+  assertGenericCsvNoIdClassIsolation(sources.rows.flatMap((source) => {
+    const stableSourceKey = textCell(sources, source, "stable_source_key");
+    if (!stableSourceKey.startsWith("generic-csv:v1:fingerprint:")) return [];
+    const version = versionById.get(textCell(sources, source, "execution_version_id"));
+    if (version === undefined) {
+      throw new Error("SQLite restore contains a Generic CSV source without an execution version.");
+    }
+    const execution = executionById.get(textCell(versions, version, "execution_id"));
+    if (execution === undefined) {
+      throw new Error("SQLite restore contains a Generic CSV source without an execution.");
+    }
+    const instrument = instrumentById.get(textCell(executions, execution, "instrument_id"));
+    if (instrument === undefined) {
+      throw new Error("SQLite restore contains a Generic CSV source without an instrument.");
+    }
+    const workspaceId = textCell(sources, source, "workspace_id");
+    if (
+      workspaceId !== textCell(versions, version, "workspace_id")
+      || workspaceId !== textCell(executions, execution, "workspace_id")
+      || workspaceId !== textCell(instruments, instrument, "workspace_id")
+    ) {
+      throw new Error("SQLite restore Generic CSV identity crosses journal ownership.");
+    }
+    return [{
+      workspaceId,
+      accountId: textCell(executions, execution, "account_id"),
+      symbol: textCell(instruments, instrument, "symbol"),
+      assetClass: textCell(instruments, instrument, "asset_class"),
+      stableSourceKey,
+    }];
+  }));
+}
+
 interface ReviewVersionChainRow {
   readonly id: string;
   readonly version: bigint;
@@ -852,7 +897,7 @@ function summaryJson(summary: JournalArchiveSummary): string {
 }
 
 /**
- * Decodes only native SQLite archive payload v1. The generic envelope parser
+ * Decodes only native SQLite archive payload v2. The generic envelope parser
  * runs first; every payload identifier, table, column, row, and digest is then
  * independently checked against this app build's trusted export contract.
  */
@@ -885,6 +930,7 @@ export function decodeSqliteJournalRestoreArchive(
   assertMigrationTable(tables, archive.source);
   assertSingleWorkspaceContract(tables);
   assertExecutionVersionChains(tables);
+  assertRetainedNoIdClassIsolation(tables);
   assertReviewVersionChains(tables);
   assertDailyEntryVersionChains(tables);
 

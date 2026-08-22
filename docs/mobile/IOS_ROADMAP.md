@@ -1,6 +1,6 @@
 # Hermes Journal iOS product roadmap
 
-Status: active delivery roadmap · updated 2026-07-13
+Status: active delivery roadmap · updated 2026-07-14
 
 The authoritative product, audience, stack, pricing, and validation decisions
 live in [the product blueprint](PRODUCT_BLUEPRINT.md). This document tracks the
@@ -46,7 +46,7 @@ under the provisional identifier until that gate is cleared.
   at the proposed $9.99 price; real-time integrations, licensed data, hosted
   sync, and recurring AI
   have continuing costs.
-- **5/10 current readiness**: the execution ledger, generic CSV loop, manual
+- **5/10 current readiness**: the execution ledger, generic Stock/ETF CSV loop, manual
   capture, versioned trade review, Durable Daily Journal v1, Trade Browser
   Scope v1, export, and matching-runtime local restore are implemented, but
   native restore acceptance, verified deletion, deeper reports, attachments,
@@ -69,7 +69,7 @@ before launch; maintenance and support still need a unit-economics gate.
 
 | Layer | Hermes Journal commitment |
 |---|---|
-| Proposed one-time paid Core | Local accounts; stock/ETF executions and partial exits; quantity, price, fees, commissions, currency P&L; versioned percent/risk bases before percent return or R is shown; manual entry; generic stock CSV import with preview/deduplication/rollback; trades and calendar; daily/trade notes and screenshots; setup/mistake/emotion tags; playbooks and rules; filters; core performance reports; versioned export/restore/delete-all-data; position sizing |
+| Proposed one-time paid Core | Local accounts; stock/ETF executions and partial exits; quantity, price, fees, commissions, currency P&L; versioned percent/risk bases before percent return or R is shown; manual entry; generic Stock/ETF CSV import with explicit mapped/fallback class, preview/deduplication/rollback; trades and calendar; daily/trade notes and screenshots; setup/mistake/emotion tags; playbooks and rules; filters; core performance reports; versioned export/restore/delete-all-data; position sizing |
 | Local post-launch depth | Prioritized broker CSV parser packs; options/futures contracts; MAE/MFE and exit efficiency when data supports them; journal templates; richer comparison reports; PDF/share summaries; user-supplied price-file analysis; optional local or bring-your-own-key assistance |
 | Not included without a new approved model | Developer-funded real-time sync across hundreds of brokers; hosted multi-device storage; licensed tick/Level II history; turnkey cloud replay/backtesting; recurring AI credits; mentor communities; prop-firm monitoring; high-touch managed support |
 
@@ -165,6 +165,10 @@ Delivered in the current vertical slice:
 - Generic RFC 4180 CSV selection, mapping/remapping, exact raw-row provenance,
   explicit limits, IANA-zone parsing, DST gap/fold rejection, and exact decimal
   validation entirely on device.
+- Generic CSV asset-class contract v1 requires a visible Stock/ETF fallback,
+  permits an optional per-row class column for mixed files, rejects unsupported
+  classes for the whole batch, records class in preview/provenance/payloads,
+  and preserves pre-contract implicit-Stock receipt and execution replay.
 - Stale-preview protection, single-workspace currency enforcement, idempotent
   active duplicate files, same-source changed-payload conflicts, per-account
   receipt attribution, immutable import-occurrence coverage, atomic commit, and
@@ -194,6 +198,9 @@ Delivered in the current vertical slice:
   completed saves, optional headline/note/emotion/tags/self-reported process
   score, idempotent lost-response reconciliation, and read-only demo examples.
   The date is durable identity; the process score is excluded from analytics.
+- SQLite v5 is a receipt-only generic-CSV parser-v2 compatibility fence. It
+  preserves the v4 table/column shape and retained data while preventing an
+  older runtime from silently reinterpreting class-aware import history.
 - Exact, versioned result-R and stock/ETF percent-return definitions with pinned
   rounding, inspectable numerator/denominator evidence, partial-exit labeling,
   incompatible-input null reasons, and fee/short/repeating-ratio fixtures.
@@ -202,7 +209,7 @@ Delivered in the current vertical slice:
   blueprint's any-execution-date/at-least-one-saved-review definition.
 - Slice C-B user-owned data v1: Slice C-A's transactional native table-set and
   development-only browser export now have matching-runtime local restore.
-  Native accepts only current-migration `sqlite-table-set` v1 and verifies the
+  Native accepts only current-migration `sqlite-table-set` v2 and verifies the
   checksum, 35 tables, 280 ordered columns, canonical rows/signed integers,
   table/state digests, and recomputed summary without executing archive SQL.
   Preview trial-restores in the real destination transaction, verifies table,
@@ -211,7 +218,7 @@ Delivered in the current vertical slice:
   the transaction and after commit, and reconciles an exact already-restored
   retry without duplicating data. Different nonempty state is never merged or
   overwritten.
-- Browser development accepts only `browser-session-state` v2 and is not native
+- Browser development accepts only `browser-session-state` v3 and is not native
   recovery evidence. The local UI is absent in demo, blocks nonempty journals,
   requires a verified preview and explicit confirmation, rejects `File.size`
   above 64 MiB before reading, and relies on an independent 67,108,864-byte
@@ -221,10 +228,12 @@ Delivered in the current vertical slice:
   rejected, and native Files/lifecycle/low-storage/near-limit-memory behavior
   remains unverified. Delete All Data is unavailable.
 - Compatibility remains exact-runtime during pre-release: this build rejects
-  browser v1 and pre-v4 native table sets. A legacy file must be restored in its
-  exact old runtime, then the live journal opened/migrated and exported again.
-  On-device v3→v4 migration exists but retained-data/interruption proof remains
-  a Mac/iPhone gate.
+  browser payloads before v3 and native payloads before `sqlite-table-set` v2,
+  including schema-v4 archives. A pre-v5 live native database migrates forward
+  in place; an older archive payload requires its exact old runtime before a
+  new current-runtime export can be created. On-device v3→v4 and v4→v5
+  migrations exist but retained-data/interruption proof remains a Mac/iPhone
+  gate.
 - The first governed insight slice is local and derived-only: Plan Check uses
   current projections and current completed review heads to reconcile exact
   followed/broken cash cohorts, accepts only replay-matching `result-r-v1`
@@ -272,9 +281,9 @@ Still required in Phase 1:
   optional persistent/report scope, fuller account management,
   vocabulary/playbook management, and the remaining reconciled report
   families.
-- Add a generic-CSV asset-class contract before claiming ETF/options/futures/
-  crypto file coverage; the current generic CSV adapter intentionally records
-  rows as stock.
+- Add prioritized broker parser packs and reconciliation fixtures. Generic CSV
+  supports Stock/ETF only; options, futures, forex, and crypto remain outside
+  file coverage until their contract-specific adapters exist.
 - Prove native export and restore Files/share/cancel/save/reopen behavior on a
   Mac and iPhone, including empty-state preview rollback, atomic commit, exact
   response-loss retry, interruption, relaunch, low storage, and near-limit
@@ -351,7 +360,7 @@ tier-by-tier claim. Reverify before public comparative positioning.
 Durable trade/day annotations, Trade Browser Scope v1, matching-runtime local
 restore, and the governed evidence-linked Plan Check and Setup Breakdown
 increments are implemented.
-Native v3→v4 migration/relaunch and Daily Journal device acceptance, native
+Native v3→v4 and v4→v5 migration/relaunch and Daily Journal device acceptance, native
 restore acceptance, verified Delete All Data, remaining report families, and
 later attachment round-trip remain—not broker connectivity, hosted sync,
 Android, recurring AI, or legacy cockpit extraction.

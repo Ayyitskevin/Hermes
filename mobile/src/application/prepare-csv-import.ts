@@ -1,7 +1,11 @@
 import { sha256Hex } from "../adapters/sqlite/schema/checksum";
 import { currencyMinorUnit } from "../core/currency";
 import {
+  CSV_ASSET_CLASS_CONTRACT_VERSION,
   previewGenericCsvImport,
+  previewLegacyImplicitStockCsvImport,
+  type CsvAssetClass,
+  type CsvExecutionPreview,
   type CsvHeaderMapping,
   type CsvPreviewIssue,
   type CsvRecord,
@@ -18,6 +22,7 @@ export interface PrepareCsvImportInput {
   readonly accountName: string;
   readonly timeZone: string;
   readonly defaultCurrency: string;
+  readonly defaultAssetClass: CsvAssetClass;
   readonly mapping?: CsvHeaderMapping;
 }
 
@@ -28,6 +33,7 @@ const MAX_SQLITE_INTEGER = 9_223_372_036_854_775_807n;
 const MAPPING_FIELDS = [
   "executionId",
   "symbol",
+  "assetClass",
   "side",
   "quantity",
   "price",
@@ -35,6 +41,7 @@ const MAPPING_FIELDS = [
   "currency",
   "executedAt",
 ] as const;
+const LEGACY_MAPPING_FIELDS = MAPPING_FIELDS.filter((field) => field !== "assetClass");
 
 function conflict(message: string, issues?: readonly CsvPreviewIssue[]): JournalImportError {
   return new JournalImportError({
@@ -56,6 +63,13 @@ function validatedName(value: string, label: string): string {
   return value;
 }
 
+function validatedDefaultAssetClass(value: unknown): CsvAssetClass {
+  if (value !== "stock" && value !== "etf") {
+    throw conflict("Choose Stock or ETF as the fallback asset class.");
+  }
+  return value;
+}
+
 function cloneMapping(mapping: CsvHeaderMapping | undefined): CsvHeaderMapping | null {
   if (mapping === undefined) {
     return null;
@@ -63,6 +77,7 @@ function cloneMapping(mapping: CsvHeaderMapping | undefined): CsvHeaderMapping |
   return {
     executionId: mapping.executionId,
     symbol: mapping.symbol,
+    assetClass: mapping.assetClass,
     side: mapping.side,
     quantity: mapping.quantity,
     price: mapping.price,
@@ -72,10 +87,13 @@ function cloneMapping(mapping: CsvHeaderMapping | undefined): CsvHeaderMapping |
   };
 }
 
-function mappingSnapshot(mapping: CsvHeaderMapping | null): unknown {
+function mappingSnapshot(
+  mapping: CsvHeaderMapping | null,
+  fields: readonly (typeof MAPPING_FIELDS)[number][] = MAPPING_FIELDS,
+): unknown {
   return mapping === null
     ? null
-    : MAPPING_FIELDS.map((field) => [field, mapping[field]]);
+    : fields.map((field) => [field, mapping[field]]);
 }
 
 function locationSnapshot(location: {
@@ -122,7 +140,7 @@ function recordSnapshot(record: CsvRecord | null): unknown {
       ];
 }
 
-function previewSnapshot(preview: GenericCsvPreview): unknown {
+function previewSnapshot(preview: GenericCsvPreview, includeAssetClass: boolean): unknown {
   return [
     preview.status,
     [
@@ -131,11 +149,15 @@ function previewSnapshot(preview: GenericCsvPreview): unknown {
       preview.document.issues.map((issue) => issueSnapshot(issue)),
     ],
     recordSnapshot(preview.header),
-    mappingSnapshot(preview.mapping),
+    mappingSnapshot(
+      preview.mapping,
+      includeAssetClass ? MAPPING_FIELDS : LEGACY_MAPPING_FIELDS,
+    ),
     preview.rows.map((row) => [
       locationSnapshot(row.source),
       row.executionId,
       row.symbol,
+      ...(includeAssetClass ? [row.assetClass] : []),
       row.side,
       row.positionEffect,
       row.quantity,
@@ -158,16 +180,128 @@ function previewSnapshot(preview: GenericCsvPreview): unknown {
  */
 export function csvImportRevision(input: CsvImportRevisionInput): string {
   const payload = [
+    "hermes-csv-import-preview-v2",
+    CSV_ASSET_CLASS_CONTRACT_VERSION,
+    input.sourceName,
+    input.accountName,
+    input.timeZone,
+    input.defaultCurrency,
+    input.defaultAssetClass,
+    input.rawInput,
+    mappingSnapshot(input.mapping),
+    previewSnapshot(input.preview, true),
+  ];
+  return sha256Hex(JSON.stringify(payload));
+}
+
+function legacyImplicitStockPreview(input: CsvImportRevisionInput): GenericCsvPreview | null {
+  if (
+    input.defaultAssetClass !== "stock"
+    || input.preview.status !== "ready"
+    || !input.preview.rows.every((row) => row.assetClass === "stock")
+    || input.preview.issues.some((issue) => (
+      "field" in issue && issue.field === "assetClass"
+    ))
+  ) {
+    return null;
+  }
+  const legacyMapping = input.mapping === null
+    ? null
+    : { ...input.mapping, assetClass: null };
+  const parsed = previewLegacyImplicitStockCsvImport(input.rawInput, {
+    timeZone: input.timeZone,
+    defaultCurrency: input.defaultCurrency,
+    ...(legacyMapping === null ? {} : { mapping: legacyMapping }),
+  });
+  const preview = enforceLedgerCapabilities(
+    enforceWorkspaceCurrency(parsed, input.defaultCurrency),
+  );
+  return preview.status === "ready" ? preview : null;
+}
+
+/** Exact pre-contract digest for active implicit-Stock receipt replay only. */
+export function legacyImplicitStockCsvImportRevision(
+  input: CsvImportRevisionInput,
+): string | null {
+  const legacyPreview = legacyImplicitStockPreview(input);
+  if (legacyPreview === null) return null;
+  return sha256Hex(JSON.stringify([
     "hermes-csv-import-preview-v1",
     input.sourceName,
     input.accountName,
     input.timeZone,
     input.defaultCurrency,
     input.rawInput,
-    mappingSnapshot(input.mapping),
-    previewSnapshot(input.preview),
-  ];
-  return sha256Hex(JSON.stringify(payload));
+    mappingSnapshot(input.mapping, LEGACY_MAPPING_FIELDS),
+    previewSnapshot(legacyPreview, false),
+  ]));
+}
+
+function mappingObject(
+  mapping: CsvHeaderMapping | null,
+  includeAssetClass: boolean,
+): Readonly<Record<string, number | null>> {
+  if (mapping === null) return {};
+  return Object.fromEntries(
+    (includeAssetClass ? MAPPING_FIELDS : LEGACY_MAPPING_FIELDS)
+      .map((field) => [field, mapping[field]]),
+  );
+}
+
+export function csvImportMappingMetadata(
+  input: CsvImportRevisionInput,
+): Readonly<Record<string, unknown>> {
+  return {
+    columns: mappingObject(input.mapping, true),
+    timeZone: input.timeZone,
+    defaultCurrency: input.defaultCurrency,
+    assetClass: {
+      contract: CSV_ASSET_CLASS_CONTRACT_VERSION,
+      default: input.defaultAssetClass,
+      mappedColumn: input.preview.mapping?.assetClass ?? null,
+    },
+  };
+}
+
+export function legacyImplicitStockCsvImportMappingMetadata(
+  input: CsvImportRevisionInput,
+): Readonly<Record<string, unknown>> | null {
+  if (legacyImplicitStockPreview(input) === null) return null;
+  return {
+    columns: mappingObject(input.mapping, false),
+    timeZone: input.timeZone,
+    defaultCurrency: input.defaultCurrency,
+  };
+}
+
+function legacyExecutionPayload(row: CsvExecutionPreview): Readonly<Record<string, unknown>> {
+  return {
+    executionId: row.executionId,
+    symbol: row.symbol,
+    side: row.side,
+    positionEffect: row.positionEffect,
+    quantity: row.quantity,
+    price: row.price,
+    fee: row.fee,
+    currency: row.currency,
+    executedAt: row.executedAt,
+  };
+}
+
+/** New immutable source payload; class is explicit while identity remains v1. */
+export function csvExecutionPayload(row: CsvExecutionPreview): Readonly<Record<string, unknown>> {
+  return {
+    ...legacyExecutionPayload(row),
+    assetClass: row.assetClass,
+    assetClassContract: CSV_ASSET_CLASS_CONTRACT_VERSION,
+  };
+}
+
+/** Compatibility-only payload for matching an existing implicit-Stock row. */
+export function legacyImplicitStockExecutionPayload(
+  row: CsvExecutionPreview,
+): Readonly<Record<string, unknown>> | null {
+  return row.assetClass === "stock" ? legacyExecutionPayload(row) : null;
 }
 
 function enforceWorkspaceCurrency(
@@ -294,10 +428,12 @@ export function prepareCsvImport(input: PrepareCsvImportInput): PreparedCsvImpor
   const accountName = validatedName(input.accountName, "Account name");
   const timeZone = input.timeZone.trim();
   const defaultCurrency = input.defaultCurrency.trim().toLocaleUpperCase("en-US");
+  const defaultAssetClass = validatedDefaultAssetClass(input.defaultAssetClass);
   const mapping = cloneMapping(input.mapping);
   const parsedPreview = previewGenericCsvImport(input.rawInput, {
     timeZone,
     defaultCurrency,
+    defaultAssetClass,
     ...(mapping === null ? {} : { mapping }),
   });
   const preview = enforceLedgerCapabilities(
@@ -308,6 +444,7 @@ export function prepareCsvImport(input: PrepareCsvImportInput): PreparedCsvImpor
     accountName,
     timeZone,
     defaultCurrency,
+    defaultAssetClass,
     rawInput: input.rawInput,
     mapping,
     preview,
@@ -335,6 +472,7 @@ export function verifyPreparedCsvImport(command: PreparedCsvImport): PreparedCsv
       accountName: command.accountName,
       timeZone: command.timeZone,
       defaultCurrency: command.defaultCurrency,
+      defaultAssetClass: command.defaultAssetClass,
       rawInput: command.rawInput,
       mapping: command.mapping,
       preview: command.preview,
@@ -349,6 +487,7 @@ export function verifyPreparedCsvImport(command: PreparedCsvImport): PreparedCsv
       accountName: command.accountName,
       timeZone: command.timeZone,
       defaultCurrency: command.defaultCurrency,
+      defaultAssetClass: command.defaultAssetClass,
       ...(command.mapping === null ? {} : { mapping: command.mapping }),
     });
     if (reparsed.preview.status !== "ready" || reparsed.revision !== command.revision) {

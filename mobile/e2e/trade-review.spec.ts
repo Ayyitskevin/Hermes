@@ -18,6 +18,7 @@ async function importTwoClosedTrades(page: Page): Promise<void> {
     mimeType: "text/csv",
     buffer: Buffer.from(csv),
   });
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.locator("#import-account").fill("Primary brokerage");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", { name: "Import 4 executions" }).click();
@@ -30,10 +31,14 @@ function tradeCard(page: Page, symbol: string): Locator {
   });
 }
 
-async function openTradeReview(page: Page, symbol: string): Promise<Locator> {
+async function openTradeReview(
+  page: Page,
+  symbol: string,
+  assetClass: "Stock" | "ETF" = "Stock",
+): Promise<Locator> {
   const card = tradeCard(page, symbol);
   await card.locator("[data-review-trade]").click();
-  const dialog = page.getByRole("dialog", { name: `${symbol} trade review` });
+  const dialog = page.getByRole("dialog", { name: `${symbol} trade review · ${assetClass}` });
   await expect(dialog).toBeVisible();
   return dialog;
 }
@@ -58,7 +63,7 @@ async function changePlaybookWithConfirmation(
 async function completeReview(page: Page, symbol: string, risk: string): Promise<void> {
   const card = tradeCard(page, symbol);
   await card.getByRole("button", { name: /Review trade|Continue draft|Edit review/u }).click();
-  const dialog = page.getByRole("dialog", { name: `${symbol} trade review` });
+  const dialog = page.getByRole("dialog", { name: `${symbol} trade review · Stock` });
   await expect(dialog).toBeVisible();
   await expect(page.locator("#screen")).toHaveAttribute("inert", "");
   await expect(dialog.getByRole("heading", { name: "Execution inspection" })).toBeVisible();
@@ -86,7 +91,7 @@ test("trade reviews persist exact risk metrics, edit immutably, and clear an ato
 
   const aapl = tradeCard(page, "AAPL");
   await aapl.getByRole("button", { name: "Review trade" }).click();
-  const initialDialog = page.getByRole("dialog", { name: "AAPL trade review" });
+  const initialDialog = page.getByRole("dialog", { name: "AAPL trade review · Stock" });
   await expect(initialDialog.getByText("Add user-confirmed initial risk to calculate R.")).toBeVisible();
   await expect(initialDialog.getByText("10%", { exact: true })).toBeVisible();
   await initialDialog.locator("#review-note").fill("Unsaved reflection");
@@ -114,7 +119,7 @@ test("trade reviews persist exact risk metrics, edit immutably, and clear an ato
   await page.getByRole("button", { name: "Trades", exact: true }).click();
 
   await tradeCard(page, "AAPL").getByRole("button", { name: "Edit review" }).click();
-  const editDialog = page.getByRole("dialog", { name: "AAPL trade review" });
+  const editDialog = page.getByRole("dialog", { name: "AAPL trade review · Stock" });
   await expect(editDialog.getByText("2R", { exact: true })).toBeVisible();
   await expect(editDialog.locator("#review-risk")).toHaveValue("5");
   await editDialog.locator("#review-note").fill("AAPL review updated without changing executions.");
@@ -155,7 +160,7 @@ test("trade review contains reverse focus from its initially focused title", asy
   await importTwoClosedTrades(page);
   await page.getByRole("button", { name: "Trades", exact: true }).click();
   const dialog = await openTradeReview(page, "AAPL");
-  await expect(dialog.getByRole("heading", { name: "AAPL trade review" })).toBeFocused();
+  await expect(dialog.getByRole("heading", { name: "AAPL trade review · Stock" })).toBeFocused();
 
   await page.keyboard.press("Shift+Tab");
 
@@ -244,13 +249,13 @@ test("review controls expose the trade or rule they act on", async ({ page }) =>
   await page.getByRole("button", { name: "Journal", exact: true }).click();
   for (const symbol of ["AAPL", "MSFT"]) {
     const queueItem = page.locator(".review-queue-item").filter({
-      has: page.getByRole("heading", { name: symbol, exact: true }),
+      has: page.getByRole("heading", { name: `${symbol} · Stock`, exact: true }),
     });
     await expect(queueItem.getByRole("checkbox")).toHaveAccessibleName(
-      new RegExp(`^(?=.*\\bselect\\b)(?=.*\\b${symbol}\\b).*$`, "iu"),
+      new RegExp(`^(?=.*\\bselect\\b)(?=.*\\b${symbol}\\b)(?=.*\\bStock\\b).*$`, "iu"),
     );
     await expect(queueItem.locator("[data-review-trade]")).toHaveAccessibleName(
-      new RegExp(`^(?=.*\\breview\\b)(?=.*\\b${symbol}\\b).*$`, "iu"),
+      new RegExp(`^(?=.*\\breview\\b)(?=.*\\b${symbol}\\b)(?=.*\\bStock\\b).*$`, "iu"),
     );
   }
 
@@ -321,6 +326,7 @@ test("open trades with realized exits stay explicitly interim partial", async ({
     mimeType: "text/csv",
     buffer: Buffer.from(csv),
   });
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.locator("#import-account").fill("Primary brokerage");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", { name: "Import 2 executions" }).click();
@@ -332,6 +338,7 @@ test("open trades with realized exits stay explicitly interim partial", async ({
     has: page.getByText("AAPL", { exact: true }),
   });
   await expect(recentTrade).toContainText("Interim partial");
+  await expect(recentTrade).toContainText("Stock");
 
   await page.getByRole("button", { name: "Trades", exact: true }).click();
   const card = tradeCard(page, "AAPL");

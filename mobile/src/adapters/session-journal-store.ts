@@ -41,7 +41,12 @@ import {
   createPreparedJournalRestore,
   type PreparedJournalRestore,
 } from "../application/journal-restore";
-import { verifyPreparedCsvImport } from "../application/prepare-csv-import";
+import {
+  csvExecutionPayload,
+  legacyImplicitStockCsvImportRevision,
+  legacyImplicitStockExecutionPayload,
+  verifyPreparedCsvImport,
+} from "../application/prepare-csv-import";
 import {
   PERCENT_RETURN_METRIC_ID,
   RESULT_R_METRIC_ID,
@@ -291,7 +296,7 @@ function preparedSessionRestore(
     reportSha256: candidate.reportSha256,
     exportedAtUs: candidate.archive.exportedAtUs,
     payloadKind: "browser-session-state",
-    payloadVersion: 2,
+    payloadVersion: 3,
     summary: candidate.summary,
     target,
   });
@@ -421,7 +426,7 @@ export class SessionJournalStore implements JournalStore {
       },
       payload: {
         kind: "browser-session-state",
-        version: 2,
+        version: 3,
         data: archiveData,
       },
       attachments: { version: 1, entries: [] },
@@ -561,14 +566,16 @@ export class SessionJournalStore implements JournalStore {
         issues: verified.preview.issues,
       });
     }
-    const minorUnit = currencyMinorUnit(command.defaultCurrency);
+    const minorUnit = currencyMinorUnit(verified.defaultCurrency);
     if (minorUnit === null) {
       throw new JournalImportError({
         code: "preview_changed",
-        message: `${command.defaultCurrency} is not yet supported by the execution ledger.`,
+        message: `${verified.defaultCurrency} is not yet supported by the execution ledger.`,
       });
     }
-    const existingReceiptId = this.receiptByRevision.get(command.revision);
+    const legacyRevision = legacyImplicitStockCsvImportRevision(verified);
+    const existingReceiptId = this.receiptByRevision.get(verified.revision)
+      ?? (legacyRevision === null ? undefined : this.receiptByRevision.get(legacyRevision));
     if (existingReceiptId !== undefined) {
       const existingReceipt = this.receipts.find((receipt) => receipt.id === existingReceiptId);
       if (existingReceipt === undefined) throw new Error("Session receipt index is inconsistent.");
@@ -578,19 +585,19 @@ export class SessionJournalStore implements JournalStore {
     }
 
     const nowMs = this.runtime.nowMs();
+    const receiptOrdinal = this.nextReceiptOrdinal;
     const receiptId = `session-receipt:${sha256Hex(
-      `${command.revision}:${nowMs}:${this.nextReceiptOrdinal}`,
+      `${verified.revision}:${nowMs}:${receiptOrdinal}`,
     )}`;
-    this.nextReceiptOrdinal += 1;
     const nextWorkspace = this.workspace ?? {
       id: "session-workspace",
       name: "My Journal",
-      defaultCurrency: command.defaultCurrency,
-      timeZone: command.timeZone,
+      defaultCurrency: verified.defaultCurrency,
+      timeZone: verified.timeZone,
     };
     if (
-      nextWorkspace.defaultCurrency !== command.defaultCurrency
-      || nextWorkspace.timeZone !== command.timeZone
+      nextWorkspace.defaultCurrency !== verified.defaultCurrency
+      || nextWorkspace.timeZone !== verified.timeZone
     ) {
       throw new JournalImportError({
         code: "preview_changed",
@@ -599,12 +606,12 @@ export class SessionJournalStore implements JournalStore {
     }
 
     const nextAccounts = [...this.accounts];
-    let account = nextAccounts.find((candidate) => candidate.name === command.accountName);
+    let account = nextAccounts.find((candidate) => candidate.name === verified.accountName);
     if (account === undefined) {
       account = {
-        id: `session-account:${sha256Hex(command.accountName)}`,
-        name: command.accountName,
-        baseCurrency: command.defaultCurrency,
+        id: `session-account:${sha256Hex(verified.accountName)}`,
+        name: verified.accountName,
+        baseCurrency: verified.defaultCurrency,
       };
       nextAccounts.push(account);
     }
@@ -617,17 +624,25 @@ export class SessionJournalStore implements JournalStore {
 
     for (const row of verified.preview.rows) {
       let instrument = nextInstruments.find((candidate) => (
-        candidate.symbol === row.symbol && candidate.assetClass === "stock"
+        candidate.symbol === row.symbol && candidate.assetClass === row.assetClass
       ));
       if (instrument === undefined) {
         instrument = {
-          id: `session-instrument:${sha256Hex(row.symbol)}`,
+          id: `session-instrument:${sha256Hex(`${row.assetClass}:${row.symbol}`)}`,
           symbol: row.symbol,
-          assetClass: "stock",
-          quoteCurrency: command.defaultCurrency,
+          assetClass: row.assetClass,
+          quoteCurrency: verified.defaultCurrency,
           multiplier: "1",
         };
         nextInstruments.push(instrument);
+      } else if (
+        instrument.quoteCurrency !== verified.defaultCurrency
+        || instrument.multiplier !== "1"
+      ) {
+        throw new JournalImportError({
+          code: "preview_changed",
+          message: `Instrument ${row.symbol} conflicts with its existing ledger metadata.`,
+        });
       }
       const fallbackIdentity = JSON.stringify({
         executedAt: row.executedAt,
@@ -643,26 +658,50 @@ export class SessionJournalStore implements JournalStore {
       const stableIdentity = row.executionId === null
         ? `fingerprint:${fallbackHash}:${fallbackOrdinal}`
         : `external:${row.executionId}`;
+      if (row.executionId === null) {
+        const crossClassExecution = [
+          ...nextExecutions,
+          ...nextInactiveExecutions.values(),
+        ].find((execution) => {
+          const candidateInstrument = nextInstruments.find((candidate) => (
+            candidate.id === execution.instrumentId
+          ));
+          return execution.accountId === account.id
+            && candidateInstrument?.symbol === row.symbol
+            && candidateInstrument.assetClass !== row.assetClass
+            && execution.sourceIdentity
+              === `${account.id}:${candidateInstrument.id}:${stableIdentity}`;
+        });
+        if (crossClassExecution !== undefined) {
+          throw new JournalImportError({
+            code: "execution_changed",
+            message: `Row ${row.source.logicalRow} matches a no-ID execution recorded under a different asset class.`,
+          });
+        }
+      }
       const sourceIdentity = row.executionId === null
         ? `${account.id}:${instrument.id}:${stableIdentity}`
         : `${account.id}:${stableIdentity}`;
-      const payloadHash = sha256Hex(JSON.stringify({
-        executionId: row.executionId,
-        symbol: row.symbol,
-        side: row.side,
-        positionEffect: row.positionEffect,
-        quantity: row.quantity,
-        price: row.price,
-        fee: row.fee,
-        currency: row.currency,
-        executedAt: row.executedAt,
-      }));
+      const payloadHash = sha256Hex(JSON.stringify(csvExecutionPayload(row)));
+      const legacyPayload = legacyImplicitStockExecutionPayload(row);
+      const legacyPayloadHash = legacyPayload === null
+        ? null
+        : sha256Hex(JSON.stringify(legacyPayload));
+      const payloadMatches = (execution: SessionExecution): boolean => (
+        execution.payloadHash === payloadHash
+        || (
+          legacyPayloadHash !== null
+          && execution.payloadHash === legacyPayloadHash
+          && nextInstruments.find((candidate) => candidate.id === execution.instrumentId)
+            ?.assetClass === "stock"
+        )
+      );
       const existingIndex = nextExecutions.findIndex((execution) => (
         execution.sourceIdentity === sourceIdentity
       ));
       const existing = nextExecutions[existingIndex];
       if (existing !== undefined) {
-        if (existing.payloadHash !== payloadHash) {
+        if (!payloadMatches(existing)) {
           throw new JournalImportError({
             code: "execution_changed",
             message: `Row ${row.source.logicalRow} conflicts with an existing execution from the same source.`,
@@ -676,7 +715,7 @@ export class SessionJournalStore implements JournalStore {
       }
       const inactive = nextInactiveExecutions.get(sourceIdentity);
       if (inactive !== undefined) {
-        if (inactive.payloadHash !== payloadHash) {
+        if (!payloadMatches(inactive)) {
           throw new JournalImportError({
             code: "execution_changed",
             message: `Row ${row.source.logicalRow} conflicts with a rolled-back execution from the same source.`,
@@ -721,7 +760,7 @@ export class SessionJournalStore implements JournalStore {
       id: receiptId,
       accountId: account.id,
       accountName: account.name,
-      sourceName: command.sourceName,
+      sourceName: verified.sourceName,
       importedAtUs: `${nowMs}000`,
       sourceRows: verified.preview.totalDataRows,
       acceptedRows: verified.preview.validRows,
@@ -739,8 +778,9 @@ export class SessionJournalStore implements JournalStore {
     this.executions = nextExecutions;
     this.inactiveExecutions = nextInactiveExecutions;
     this.nextExecutionSequence = nextExecutionSequence;
+    this.nextReceiptOrdinal = receiptOrdinal + 1;
     this.receipts = [receipt, ...this.receipts];
-    this.receiptByRevision.set(command.revision, receipt.id);
+    this.receiptByRevision.set(verified.revision, receipt.id);
     return { outcome: "committed", receipt, ledger: await this.load() };
   }
 

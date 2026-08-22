@@ -81,7 +81,19 @@ and an App Store disclosure.
   choose the demo and confirm `DEMO` remains visible and every result is fictional.
 - Import a two-fill CSV, confirm the preview/mapping/receipt, force quit, relaunch,
   and reconcile the closed-trade P&L including both fees.
+- Select a CSV without choosing a fallback asset class. Confirm Preview focuses
+  the required Stock/ETF control, announces the error, and writes nothing.
+- Import one mixed file with an explicit class column, at least one Stock row,
+  one ETF row, one blank class cell, and distinct execution IDs for any
+  same-symbol cross-class fills. Confirm preview labels every resolved class,
+  the blank uses the selected fallback, proven-distinct Stock/ETF instruments
+  remain distinct, and relaunch/export/restore retain those classes.
+- Put an unsupported class such as OPTION in a mapped row. Confirm the entire
+  batch stays non-committable with exact row/column evidence.
 - Re-import the same file and confirm no duplicate execution or performance.
+- From retained pre-contract data, re-import an active implicit-Stock parser-v1
+  file and an overlapping export of the same execution. Confirm the original
+  receipt is returned for the exact retry and the execution is not duplicated.
 - In a fresh journal, manually enter an opening and closing fill with fees.
   Confirm the review step shows the canonical values, the result reconciles,
   no import receipt is manufactured, and force quit/relaunch preserves both
@@ -101,12 +113,21 @@ and an App Store disclosure.
   statement/user-version boundary. Relaunch and confirm all ledger/review facts
   remain intact, the checksum-pinned receipt replays safely, and Daily Journal
   reads/writes begin only after schema v4 is fully acknowledged.
+- Repeat from a retained schema-v4 database while interrupting v4-to-v5 at the
+  statement/user-version boundary. Relaunch and confirm every ledger, review,
+  and Daily Journal fact remains byte-equivalent, the receipt-only migration
+  replays safely, and class-aware import reads/writes begin only after schema v5
+  is fully acknowledged.
 - Exercise a daylight-saving gap and repeated clock hour. The gap must fail;
   the repeated hour must require the explicit UTC-offset field and save the
   intended instant.
 - Reuse the same external execution ID with a changed symbol or price and
   confirm the entire batch is rejected without partial state. A generic no-ID
   export cannot prove that a changed row is a correction.
+- Reuse an external ID with Stock changed to ETF, then repeat with the exact
+  same no-ID fill under the other class. Both attempts must reject atomically;
+  import facts, receipt ordinals, projections, and prior instruments must remain
+  unchanged.
 - Roll back the receipt; confirm projections disappear while the source rows,
   receipt, and rollback audit remain.
 - Combine a manual opening fill with an imported closing fill, roll back the
@@ -211,7 +232,7 @@ and an App Store disclosure.
 - Confirm a file larger than 64 MiB is rejected before it is read. Exercise an
   approved near-67,108,864-byte fixture while observing peak memory and low
   storage; record any termination or duplicate in-memory copies.
-- Select the matching native `sqlite-table-set` v1 archive. Confirm preview
+- Select the matching native `sqlite-table-set` v2 archive. Confirm preview
   verifies all 35 tables and 280 ordered columns, shows recomputed workspace,
   count, and digest claims alongside checksum-verified export time and
   adapter-validated payload metadata, and leaves the empty journal unchanged
@@ -222,7 +243,7 @@ and an App Store disclosure.
 - Cancel preview and confirm the prepared approval is invalidated and focus
   returns to the file chooser. Change the file during an asynchronous preview
   and confirm stale results never enable restore.
-- Try a browser `browser-session-state` v2 file, browser v1 file, wrong payload
+- Try a browser `browser-session-state` v3 file, browser v2 file, wrong payload
   version, stale
   migration set, changed table/column shape, noncanonical/out-of-range integer,
   row/table/state/report/summary tamper, and an attachment-bearing fixture.

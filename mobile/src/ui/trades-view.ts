@@ -110,6 +110,7 @@ function tradeCard(
   return `<article class="card trade-card" data-trade-subject="${escapeHtml(trade.tradeSubjectId)}" ${visible ? "" : "hidden"}>
     <div class="trade-card-heading">
       <div>
+        <span class="status-chip">${trade.assetClass === "etf" ? "ETF" : "Stock"}</span>
         <span class="status-chip">${escapeHtml(trade.side)}</span>
         <span class="status-chip">${escapeHtml(trade.status)}</span>
         <span class="status-chip review-${trade.reviewStatus}">${escapeHtml(trade.reviewStatus)}</span>

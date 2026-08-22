@@ -44,6 +44,7 @@ async function startWithReviewedTrade(page: Page): Promise<void> {
     mimeType: "text/csv",
     buffer: Buffer.from(csv),
   });
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.locator("#import-account").fill("Primary brokerage");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", { name: "Import 2 executions" }).click();
@@ -51,12 +52,12 @@ async function startWithReviewedTrade(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Trades", exact: true }).click();
   const card = tradeCard(page, "AAPL");
   await card.getByRole("button", { name: /Review trade/u }).click();
-  let dialog = page.getByRole("dialog", { name: "AAPL trade review" });
+  let dialog = page.getByRole("dialog", { name: "AAPL trade review · Stock" });
   await dialog.locator("#review-note").fill("First immutable restore review.");
   await dialog.getByRole("button", { name: "Mark reviewed" }).click();
 
   await card.getByRole("button", { name: /Edit review/u }).click();
-  dialog = page.getByRole("dialog", { name: "AAPL trade review" });
+  dialog = page.getByRole("dialog", { name: "AAPL trade review · Stock" });
   await dialog.locator("#review-note").fill("Second immutable restore review.");
   await dialog.getByRole("button", { name: "Save review changes" }).click();
 }
@@ -114,7 +115,7 @@ test("restores a reviewed journal offline and re-exports identical durable diges
     await expect(restoreCard.locator("#user-data-restore-counts"))
       .toContainText("2 review versions");
     await expect(restoreCard.locator("#user-data-restore-payload"))
-      .toHaveText("browser-session-state v2 · empty target verified");
+      .toHaveText("browser-session-state v3 · empty target verified");
     await expect(restoreCard.locator("#user-data-restore-state-digest"))
       .toHaveText(original.archive.stateSha256);
     await expect(restoreCard.locator("#user-data-restore-report-digest"))
@@ -141,7 +142,7 @@ test("restores a reviewed journal offline and re-exports identical durable diges
     const restoredTrade = tradeCard(page, "AAPL");
     await expect(restoredTrade).toContainText("completed");
     await restoredTrade.getByRole("button", { name: "Edit review" }).click();
-    const restoredReview = page.getByRole("dialog", { name: "AAPL trade review" });
+    const restoredReview = page.getByRole("dialog", { name: "AAPL trade review · Stock" });
     await expect(restoredReview.getByText("REVIEWED · VERSION 2", { exact: true }))
       .toBeVisible();
     await expect(restoredReview.locator("#review-note"))

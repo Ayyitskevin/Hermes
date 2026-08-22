@@ -1,8 +1,111 @@
 # Hermes Journal — active mobile handoff
 
-Status: verified Slice D-E Trade Browser Scope v1 Linux milestone · updated 2026-07-14
+Status: verified Generic CSV Asset Class v1 Linux milestone · updated 2026-07-14
 
 ## Current handoff
+
+task: Deliver Generic CSV Asset Class v1: explicit Stock/ETF classification,
+legacy-safe replay, durable export/restore retention, and same-symbol class
+clarity without changing execution-source identity.
+
+stage: codex
+
+lane: fleet-handoff
+
+produced:
+
+- Generic CSV parser metadata advances to v2. Import always requires a visible
+  Stock/ETF fallback, may map one optional asset-class column, applies the
+  fallback only to blank/unmapped cells, accepts a conservative documented
+  alias set, never infers class from ticker, and blocks the whole batch for an
+  unsupported mapped value. Review shows resolved class plus row, source line,
+  one-based column, field, and escaped raw-value evidence.
+- Execution source identity deliberately remains `generic-csv:v1`. Mapping
+  provenance is pinned as `csv-asset-class-v1`, source payloads bind the
+  resolved class, and exact parser-v1 implicit-Stock replay remains idempotent,
+  including retained files whose class-like header the old parser ignored.
+  ETF rows never use that legacy bridge.
+- Reusing one external execution ID with a changed class rejects atomically.
+  No-ID identities fail closed when the same intrinsic occurrence appears
+  under Stock and ETF, across active, voided, and historical native sources and
+  active/inactive browser state. Restore applies that namespace invariant to
+  every source kind so a crafted archive cannot bypass it by relabeling a
+  Generic CSV key as manual.
+- Schema v5 is a receipt-only downgrade fence: it preserves the schema-v4
+  35-table/280-column data shape while preventing parser-v1 runtimes from
+  silently reopening class-aware state. Native archive payload advances to
+  `sqlite-table-set` v2 with table format v1; browser development advances to
+  `browser-session-state` v3 with inner state v2. Matching-runtime restore
+  rejects older payload/schema pairs and retains class identity through
+  export, preview, commit, retry reconciliation, and re-export.
+- Preview rows, Trades cards, trade-review dialogs and actions, Journal queues,
+  recent activity, and selection controls expose Stock/ETF identity so one
+  symbol can be reviewed in both classes without ambiguous controls. Import
+  fallback status stays live, option changes invalidate stale previews, and
+  the workflow retains its 320px/200% reflow boundary.
+- README, ledger contract, product blueprint, iOS roadmap, Mac checklist, and
+  this handoff document schema v5, native payload v2/table format v1, browser
+  payload v3/inner state v2, exact-runtime compatibility, and remaining native
+  acceptance gates.
+
+verified:
+
+- `cd mobile && npm ci` — exit 0; 164 packages installed, 165 audited, 0
+  vulnerabilities.
+- `cd mobile && npm run typecheck` — exit 0.
+- `cd mobile && npm run test:boundary` — exit 0; 1 file, 2 tests passed.
+- `cd mobile && npm test` — exit 0; 40 files, 435 tests passed.
+- `cd mobile && npm run test:e2e` — exit 0; all 39 Playwright journeys passed,
+  including mixed same-symbol Stock/ETF import/review/queue identity,
+  unsupported-class exact-cell evidence, preview invalidation, export/restore,
+  and 320px/200% reflow.
+- `cd mobile && npm run ios:sync` — exit 0; TypeScript and the Vite production
+  build passed, 65 modules were transformed, the bundle was copied into iOS,
+  and Capacitor found only `@capacitor-community/sqlite@8.1.0`. CocoaPods and
+  `xcodebuild` were unavailable and explicitly skipped.
+- `cd mobile && npm audit --omit=dev` — exit 0; 0 vulnerabilities.
+- `git diff --exit-code -- mobile/ios mobile/package-lock.json` and
+  `git diff --check` — exit 0; no tracked native/lock drift or whitespace
+  errors after sync.
+
+assumptions:
+
+- V1 supports Stock and ETF only. It does not classify options, futures,
+  crypto, forex, or tickers heuristically. A broker-specific adapter may add a
+  wider documented contract in a separate slice.
+- The visible fallback is an explicit user choice for blank/unmapped records,
+  not evidence that Hermes independently identified an instrument. A nonblank
+  mapped class always overrides it or blocks the batch.
+- The legacy bridge applies only to exact retained parser-v1 evidence that
+  resolves to Stock. A pre-v5 live native database can migrate forward in
+  place; an older archive payload requires its matching old runtime before a
+  current export can be created.
+- Linux SQL.js/Chromium evidence proves deterministic contracts, not native
+  SQLCipher, Keychain, Capacitor migration interruption, WKWebView lifecycle,
+  VoiceOver, Files handoff, or physical-device behavior. Fleet guard-layer
+  screening was not evidenced.
+
+open:
+
+- HOLD commit/push/publication for human approval because this slice changes
+  financial-import classification and adds a schema compatibility fence. No
+  commit, push, deploy, broker connection, or public claim was made here.
+- HOLD retained-data v4→v5 interruption/relaunch and downgrade behavior,
+  native export/restore/re-export, Files selection, low-storage/near-limit
+  memory, VoiceOver, Dynamic Type, and 320px behavior until measured on a
+  current Mac and iPhone. The existing v3→v4 device gate remains open too.
+- Wider asset classes, broker-specific identities, attachment round-trip,
+  verified Delete All Data, remaining report families, saved scope, hosted
+  sync, Android, recurring AI, TestFlight, and App Store work remain separate
+  governed slices.
+- Pass to Sonnet for final sign-off after the human publication decision. The
+  broader autonomous Hermes product goal remains active; this Linux milestone
+  is a coherent stopping point, not native release acceptance.
+
+## Prior milestone — Slice D-E
+
+> Historical snapshot; current status and open items are superseded by the
+> active Generic CSV Asset Class v1 handoff above.
 
 task: Deliver Trade Browser Scope v1: a derived-only, mobile-first account and
 allocation-date evidence browser with exact scoped contributions, activity

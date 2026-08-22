@@ -1,4 +1,4 @@
-import type { CsvHeaderMapping } from "../core/csv";
+import type { CsvAssetClass, CsvHeaderMapping } from "../core/csv";
 import type { JournalWorkspaceSnapshot } from "../core/types";
 import { DEMO_WORKSPACE } from "../data/demo";
 import type {
@@ -54,6 +54,7 @@ export interface CsvImportSelection {
   readonly accountName: string;
   readonly timeZone: string;
   readonly defaultCurrency: string;
+  readonly defaultAssetClass: CsvAssetClass;
   readonly mapping?: CsvHeaderMapping;
 }
 

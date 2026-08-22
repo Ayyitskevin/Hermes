@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   inferCsvHeaderMapping,
+  parseAssetClassAlias,
   parseCsvDocument,
   parseExecutionTimestamp,
   parseSideAlias,
@@ -126,6 +127,7 @@ describe("headers and inferred mappings", () => {
 
     expect(result.mapping).toEqual({
       executionId: null,
+      assetClass: null,
       symbol: 0,
       side: 1,
       quantity: 2,
@@ -164,6 +166,7 @@ describe("headers and inferred mappings", () => {
     const header = firstRecord("A,B,C,D,E");
     const valid = validateCsvHeaderMapping(header, {
       executionId: null,
+      assetClass: null,
       symbol: 0,
       side: 1,
       quantity: 2,
@@ -176,6 +179,7 @@ describe("headers and inferred mappings", () => {
 
     const invalid = validateCsvHeaderMapping(header, {
       executionId: null,
+      assetClass: null,
       symbol: 0,
       side: 0,
       quantity: 2,
@@ -206,6 +210,25 @@ describe("execution side aliases", () => {
   it("rejects directional prose instead of guessing", () => {
     expect(parseSideAlias("long")).toMatchObject({ ok: false });
   });
+});
+
+describe("CSV asset-class aliases", () => {
+  it.each([
+    ["stock", "stock"],
+    ["COMMON STOCK", "stock"],
+    ["stocks", "stock"],
+    ["ETF", "etf"],
+    ["exchange-traded fund", "etf"],
+  ] as const)("normalizes %s without inferring from the ticker", (raw, assetClass) => {
+    expect(parseAssetClassAlias(raw)).toEqual({ ok: true, assetClass });
+  });
+
+  it.each(["equity", "option", "future", "crypto", ""])(
+    "rejects unsupported or ambiguous value %s",
+    (raw) => {
+      expect(parseAssetClassAlias(raw)).toMatchObject({ ok: false });
+    },
+  );
 });
 
 describe("execution timestamps", () => {
@@ -268,7 +291,7 @@ describe("generic execution CSV preview", () => {
       "Ticker,Action,Shares,Fill Price,Commission,CCY,Executed At,Note\r\n"
       + "aapl,BTO,0002.5000,00123.4500,,usd,2026-07-01 09:30:00,\"opening, fill\"\r\n"
       + "NVDA,SELL,1,160.000000000001,0.15,USD,2026-07-01T14:31:00Z,exit",
-      { timeZone: "America/New_York" },
+      { timeZone: "America/New_York", defaultAssetClass: "stock" },
     );
 
     expect(result.status).toBe("ready");
@@ -280,6 +303,7 @@ describe("generic execution CSV preview", () => {
       {
         source: { logicalRow: 2, physicalLineStart: 2, physicalLineEnd: 2 },
         executionId: null,
+        assetClass: "stock",
         symbol: "AAPL",
         side: "buy",
         positionEffect: "open",
@@ -292,6 +316,7 @@ describe("generic execution CSV preview", () => {
       {
         source: { logicalRow: 3, physicalLineStart: 3, physicalLineEnd: 3 },
         executionId: null,
+        assetClass: "stock",
         symbol: "NVDA",
         side: "sell",
         positionEffect: "unspecified",
@@ -312,23 +337,90 @@ describe("generic execution CSV preview", () => {
     const result = previewGenericCsvImport(
       "Symbol,Side,Quantity,Price,Timestamp,Note\n"
       + `AAPL,BUY,1,100,2026-07-01T13:30:00Z,\"${formula.replaceAll("\"", "\"\"")}\"`,
-      { timeZone: "UTC" },
+      { timeZone: "UTC", defaultAssetClass: "stock" },
     );
 
     expect(result.status).toBe("ready");
     expect(result.document.records[1]?.cells[5]?.value).toBe(formula);
   });
 
+  it("resolves mixed mapped Stock/ETF rows and uses the explicit fallback for blanks", () => {
+    const result = previewGenericCsvImport(
+      "Symbol,Asset Class,Side,Quantity,Price,Timestamp\n"
+      + "AAPL,COMMON STOCK,BUY,1,100,2026-07-01T13:30:00Z\n"
+      + "SPY,ETF,BUY,2,500,2026-07-01T13:31:00Z\n"
+      + "QQQ,,SELL,1,400,2026-07-01T13:32:00Z",
+      { timeZone: "UTC", defaultAssetClass: "etf" },
+    );
+
+    expect(result.status).toBe("ready");
+    expect(result.mapping?.assetClass).toBe(1);
+    expect(result.rows.map((row) => [row.symbol, row.assetClass])).toEqual([
+      ["AAPL", "stock"],
+      ["SPY", "etf"],
+      ["QQQ", "etf"],
+    ]);
+  });
+
+  it("blocks the batch when a mapped class is unsupported", () => {
+    const result = previewGenericCsvImport(
+      "Symbol,Asset Type,Side,Quantity,Price,Timestamp\n"
+      + "AAPL,STOCK,BUY,1,100,2026-07-01T13:30:00Z\n"
+      + "SPY,OPTION,BUY,1,500,2026-07-01T13:31:00Z",
+      { timeZone: "UTC", defaultAssetClass: "stock" },
+    );
+
+    expect(result.status).toBe("invalid");
+    expect(result.validRows).toBe(1);
+    expect(result.rejectedRows).toBe(1);
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      code: "csv_invalid_asset_class",
+      field: "assetClass",
+      rawValue: "OPTION",
+      location: expect.objectContaining({ logicalRow: 3, fieldIndex: 2 }),
+    }));
+  });
+
+  it("never infers asset class from a familiar ticker", () => {
+    const result = previewGenericCsvImport(
+      "Symbol,Side,Quantity,Price,Timestamp\nSPY,BUY,1,500,2026-07-01T13:30:00Z",
+      { timeZone: "UTC", defaultAssetClass: "stock" },
+    );
+
+    expect(result.status).toBe("ready");
+    expect(result.mapping?.assetClass).toBeNull();
+    expect(result.rows[0]).toMatchObject({ symbol: "SPY", assetClass: "stock" });
+  });
+
+  it("treats a missing or malformed runtime fallback as a blocking configuration error", () => {
+    const result = previewGenericCsvImport(
+      "Symbol,Side,Quantity,Price,Timestamp\nAAPL,BUY,1,100,2026-07-01T13:30:00Z",
+      { timeZone: "UTC", defaultAssetClass: "option" as never },
+    );
+
+    expect(result.status).toBe("invalid");
+    expect(result.validRows).toBe(0);
+    expect(result.rejectedRows).toBe(1);
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      code: "csv_invalid_default_asset_class",
+    }));
+  });
+
   it("honors a validated explicit mapping for otherwise unknown broker headers", () => {
     const input = "Instrument Code,Operation,Amount,Execution Value,Occurred\n"
       + "AAPL,BTC,2,101.25,2026-07-01T13:30:00Z";
-    const inferred = previewGenericCsvImport(input, { timeZone: "UTC" });
+    const inferred = previewGenericCsvImport(input, {
+      timeZone: "UTC",
+      defaultAssetClass: "stock",
+    });
     expect(inferred.status).toBe("invalid");
 
     const remapped = previewGenericCsvImport(input, {
       timeZone: "UTC",
+      defaultAssetClass: "stock",
       mapping: {
         executionId: null,
+        assetClass: null,
         symbol: 0,
         side: 1,
         quantity: 2,
@@ -353,8 +445,10 @@ describe("generic execution CSV preview", () => {
       "A,B,C,D,E\nAAPL,BUY,1,100,2026-07-01T13:30:00Z",
       {
         timeZone: "UTC",
+        defaultAssetClass: "stock",
         mapping: {
           executionId: null,
+          assetClass: null,
           symbol: 0,
           side: 0,
           quantity: 2,
@@ -378,7 +472,7 @@ describe("generic execution CSV preview", () => {
     const result = previewGenericCsvImport(
       "Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\n"
       + "<script>,LONG,1e2,0,-1,US$,2026-02-30 09:30",
-      { timeZone: "America/New_York" },
+      { timeZone: "America/New_York", defaultAssetClass: "stock" },
     );
 
     expect(result.status).toBe("invalid");
@@ -403,7 +497,7 @@ describe("generic execution CSV preview", () => {
     const result = previewGenericCsvImport(
       "Symbol,Side,Quantity,Price,Currency,Timestamp\n"
       + "AAPL,BUY,1,100,ZZZ,2026-07-01T13:30:00Z",
-      { timeZone: "UTC" },
+      { timeZone: "UTC", defaultAssetClass: "stock" },
     );
     expect(result.issues).toContainEqual(expect.objectContaining({
       code: "csv_invalid_currency",
@@ -414,7 +508,7 @@ describe("generic execution CSV preview", () => {
   it("surfaces DST ambiguity as a dedicated preview issue", () => {
     const result = previewGenericCsvImport(
       "Symbol,Side,Quantity,Price,Timestamp\nAAPL,BUY,1,100,2026-11-01 01:30:00",
-      { timeZone: "America/New_York" },
+      { timeZone: "America/New_York", defaultAssetClass: "stock" },
     );
     expect(result.issues).toContainEqual(expect.objectContaining({
       stage: "row",
@@ -426,7 +520,7 @@ describe("generic execution CSV preview", () => {
   it("blocks blank/duplicate headers, invalid configuration, and ragged rows", () => {
     const badHeader = previewGenericCsvImport(
       "Symbol,symbol,Side,Quantity,Price,Timestamp,\nAAPL,AAPL,BUY,1,100,2026-07-01T00:00Z,x",
-      { timeZone: "UTC" },
+      { timeZone: "UTC", defaultAssetClass: "stock" },
     );
     expect(badHeader.issues).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "csv_duplicate_header" }),
@@ -436,7 +530,11 @@ describe("generic execution CSV preview", () => {
 
     const badConfiguration = previewGenericCsvImport(
       "Symbol,Side,Quantity,Price,Timestamp\nAAPL,BUY,1,100,2026-07-01T00:00Z",
-      { timeZone: "Not/A_Zone", defaultCurrency: "ZZZ" },
+      {
+        timeZone: "Not/A_Zone",
+        defaultCurrency: "ZZZ",
+        defaultAssetClass: "stock",
+      },
     );
     expect(badConfiguration.issues).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "csv_invalid_time_zone" }),
@@ -445,7 +543,7 @@ describe("generic execution CSV preview", () => {
 
     const ragged = previewGenericCsvImport(
       "Symbol,Side,Quantity,Price,Timestamp\nAAPL,BUY,1,100",
-      { timeZone: "UTC" },
+      { timeZone: "UTC", defaultAssetClass: "stock" },
     );
     expect(ragged.issues).toContainEqual(expect.objectContaining({
       code: "csv_column_count_mismatch",
@@ -462,7 +560,7 @@ describe("generic execution CSV preview", () => {
       "Symbol,Side,Quantity,Price,Timestamp,Note\r\n"
       + "AAPL,BUY,1,100,2026-07-01T00:00Z,\"line one\r\nline two\"\r\n"
       + ",,,,,",
-      { timeZone: "UTC" },
+      { timeZone: "UTC", defaultAssetClass: "stock" },
     );
 
     expect(result.rows[0]?.source).toEqual({

@@ -1,6 +1,6 @@
 # Hermes Journal local ledger contract
 
-Status: implemented execution + versioned trade/day review + derived trade-browser scope + local restore · 2026-07-14
+Status: implemented execution + Stock/ETF CSV contract + versioned trade/day review + derived trade-browser scope + local restore · 2026-07-14
 
 This document describes the source-of-truth boundary for the iOS journal. The
 legacy desktop journal schema is not part of this contract.
@@ -47,6 +47,10 @@ legacy desktop journal schema is not part of this contract.
     version with a content-bound revision and optimistic predecessor; the date
     never changes. A reflection requires at least one authored signal. Its
     optional process score is self-reported and excluded from governed reports.
+14. Generic CSV class is explicit. Every file requires a user-selected Stock or
+    ETF fallback; an optional mapped class cell overrides it when nonblank.
+    Unsupported or ambiguous class values reject the batch. Tickers never imply
+    class, and the same no-ID fill cannot be reclassified across classes.
 
 ## Import sequence
 
@@ -54,6 +58,7 @@ legacy desktop journal schema is not part of this contract.
 local File input
   → bounded RFC 4180 parser
   → inferred or explicit column mapping
+  → mapped Stock/ETF class or the mandatory visible fallback
   → canonical decimals + side aliases + IANA/offset timestamp validation
   → row preview and issues
   → revision digest over input, options, mapping, rows, and issues
@@ -77,6 +82,23 @@ occurrence ordinal so two legitimate identical fills are retained. The full
 input, account, parser, and mapping digest makes an active exact import
 idempotent. A no-ID export cannot prove that a changed row is a correction;
 broker-specific adapters should supply documented stable execution identities.
+
+Generic CSV parser metadata is version 2, while execution source identity stays
+at `generic-csv:v1` so existing facts do not fork. Mapping provenance records
+the `csv-asset-class-v1` contract, chosen fallback, and mapped column. Source
+payloads bind the resolved class. For an active pre-contract file that was
+provably implicit Stock, exact-file lookup also checks parser-v1 mapping facts,
+and execution replay accepts the exact legacy class-absent payload hash only on
+an existing Stock instrument. ETF rows never use that bridge. A same-symbol
+Stock and ETF are distinct instruments when the source identity proves distinct
+fills; reuse of one external ID with a changed class rejects the whole batch.
+For no-ID fills, a cross-class match fails closed rather than double-counting a
+row whose correction intent cannot be proven. No schema, native table-set, or
+browser archive-payload shape changed for this parser contract. Because an
+older runtime would interpret the same retained facts differently, schema v5
+adds a receipt-only downgrade fence and the adapter payload contracts advance
+to native v2 and browser v3. The schema-v4 tables/columns, native table format
+v1, and browser inner state v2 remain unchanged.
 
 Blank source records are preserved and counted as skipped. Invalid rows block
 the commit; Hermes does not silently import only the convenient subset of a
@@ -260,9 +282,10 @@ deduplication still prevents a second copy while the restored receipt is active.
 Native SQLCipher operation, Keychain loss/reinstall behavior, actual device and
 iCloud backup inclusion, restore with its Keychain item, CocoaPods resolution,
 and kill/relaunch migration recovery remain Mac/physical-device gates. The v1
-ledger, v2 command reconciliation, v3 trade-review statements, and v4
-daily-journal statements are replay-safe for the plugin's statement/user-version
-commit gap, but only interruption tests across v2→v3 and v3→v4 can prove the
+ledger, v2 command reconciliation, v3 trade-review statements, v4
+daily-journal statements, and receipt-only v5 parser fence are replay-safe for
+the plugin's statement/user-version commit gap, but only interruption tests
+across v2→v3, v3→v4, and v4→v5 can prove the
 native lifecycle. No privacy or recovery claim may be strengthened
 until those behaviors are observed. Because SQLCipher is bundled, App Store
 export-compliance answers also require a human determination.
@@ -274,14 +297,16 @@ export-compliance answers also require a human determination.
   transaction; it never substitutes the lossy current-ledger projection for raw
   source rows, inactive/history facts, immutable review versions, submission
   receipts, formula definitions, or stable trade subjects.
-- Native payload v1 is `sqlite-table-set`. Its table and ordered column
-  signatures are pinned to schema v4, SQLite integers are emitted as canonical
+- Native payload v2 is `sqlite-table-set`. Its table format remains v1, and its
+  35 table and 280 ordered-column signatures are pinned to schema v5. Schema v5
+  changes only the migration receipt, so SQLite integers are still emitted as canonical
   decimal strings, rows and JSON keys are deterministic, and table-set or
   ordered-column metadata drift fails closed. Live table-SQL hashes remain
   diagnostic; export v1 does not claim complete constraint, index, or trigger
   pinning. Migration application timestamps stay in provenance but are excluded
   from the portable user-state digest.
-- Browser development uses a separate `browser-session-state` v2 payload. It
+- Browser development uses a separate `browser-session-state` v3 payload with
+  the unchanged inner state shape v2. It
   captures the complete in-memory store, can restore only into the browser
   development runtime, disappears on reload, and is not native recovery
   evidence.
@@ -300,7 +325,7 @@ export-compliance answers also require a human determination.
   archive containing attachments. Blob/File delivery and parsing can multiply
   the 64 MiB input in memory; native near-limit and low-storage behavior remain
   device gates.
-- Native restore accepts only current-migration `sqlite-table-set` v1. The
+- Native restore accepts only current-migration `sqlite-table-set` v2. The
   decoder verifies the envelope checksum, all 35 tables and 280 pinned ordered
   columns, canonical strict row order, primary-key uniqueness, nullable/type
   rules, signed SQLite 64-bit integers, row counts, table and portable-state
@@ -317,15 +342,17 @@ export-compliance answers also require a human determination.
   fresh transaction. An exact already-restored table set returns
   `already-restored`; different nonempty state is never merged or overwritten.
 - Browser restore fully verifies a separate immutable candidate before one
-  synchronous state swap. It accepts only `browser-session-state` v2, requires
+  synchronous state swap. It accepts only `browser-session-state` v3, requires
   an empty session unless the exact state is already present, and cannot be
   cited as native restore evidence.
 - Restore compatibility is intentionally exact-runtime during this pre-release
-  phase. This build rejects browser v1 and pre-v4 native table sets rather than
-  guessing at archive conversion. The recovery path is to restore the file in
-  its exact old runtime, then open/migrate that live journal and export a new
-  current-runtime file. On-device v3→v4 migration is implemented, but retained
-  database and interruption evidence remains a Mac/iPhone gate.
+  phase. This build rejects browser payloads before v3 and native payloads
+  before `sqlite-table-set` v2, including schema-v4 archives, rather than
+  guessing at archive conversion. A pre-v5 live native database migrates
+  forward in place. An older archive payload requires its exact old runtime
+  before a new current-runtime export can be created. On-device v3→v4 and
+  v4→v5 migrations are implemented, but retained database and interruption
+  evidence remains a Mac/iPhone gate.
 - More exposes restore below the export card only for the local empty journal.
   The UI rejects `File.size` above 64 MiB before `File.text()`, invalidates stale
   previews on file change/cancel, displays adapter-recomputed summary and
@@ -349,8 +376,13 @@ generations, receipt rollback, and exact rollback/re-import restoration. Browser
 tests exercise file selection, preview invalidation, commit, dashboard
 reconciliation, account-attributed history, mapping focus, persistent mutation
 announcements, user-confirmed rollback, and restoration. Regression fixtures
-also cover overlapping receipts, dependent rollback atomicity, stable trade
-subjects, equal-timestamp cross-batch ordering, reversed restore order, causal
+also require and focus the explicit fallback, cover mixed mapped Stock/ETF
+files, unsupported-class rejection, class-change invalidation, distinct
+same-symbol instruments, cross-class external/no-ID atomic conflicts, parser-v1
+implicit-Stock receipt/payload replay, export/restore retention, and
+320px/200%-text import reflow. They also cover overlapping receipts, dependent
+rollback atomicity, stable trade subjects, equal-timestamp cross-batch ordering,
+reversed restore order, causal
 clock rollback, and immutable input-head digests. Manual-entry coverage adds
 tamper detection, offset-to-IANA matching, DST gap/fold handling, fee
 precision/range limits, exact two-fill P&L, encrypted response-loss
@@ -380,7 +412,7 @@ rejection, and demo/nonempty restore isolation. Exact final integration counts
 and publication evidence remain in the active handoff rather than this
 contract. Daily Journal coverage adds normalized Unicode boundaries, immutable
 dates/version chains, submission idempotency, optimistic conflicts, atomic
-session/SQLite commits, lost-response reconciliation, v3→v4 migration,
+session/SQLite commits, lost-response reconciliation, v3→v4 and v4→v5 migration,
 content-bound native/browser restore validation, trading/no-trade display,
 explicit draft/completed saves, demo isolation, focus/busy/error behavior, and
 320px/200% browser reflow. Trade Browser coverage adds stable same-symbol
