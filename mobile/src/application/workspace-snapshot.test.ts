@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
 
+import { journalArchiveReportSha256 } from "./journal-archive-derived";
 import type { LedgerExecution } from "../core/ledger";
 import { normalizeTrades } from "../core/normalize-trades";
+import { buildDirectionMixReport } from "../core/direction-mix-report";
+import { buildEmotionPatternsReport } from "../core/emotion-patterns-report";
+import { buildMistakePatternsReport } from "../core/mistake-patterns-report";
+import { buildOpeningWeekdayMixReport } from "../core/opening-weekday-mix-report";
 import { buildPlanAdherenceReport } from "../core/plan-adherence-report";
+import { buildReviewSessionCoverageReport } from "../core/review-session-coverage-report";
 import { buildSetupPerformanceReport } from "../core/setup-performance-report";
+import { buildSymbolBreakdownReport } from "../core/symbol-breakdown-report";
+import { buildTagPatternsReport } from "../core/tag-patterns-report";
 import type {
   JournalLedgerSnapshot,
   JournalTradeReviewRecord,
@@ -97,6 +105,7 @@ function review(
     tags: ["A+"],
     playbookId: "playbook-1",
     playbookName: "Momentum",
+    playbookDefinition: null,
     rules: [{
       ruleId: "rule-1",
       text: "Wait for confirmation",
@@ -246,6 +255,19 @@ describe("journal workspace snapshot", () => {
       sessionLabel: "Jul 1 · 9:30 PM",
       accountLabel: "Main Brokerage",
     })]);
+    expect(buildOpeningWeekdayMixReport(snapshot).groups).toEqual([
+      expect.objectContaining({ weekday: "monday", tradeCount: 0 }),
+      expect.objectContaining({ weekday: "tuesday", tradeCount: 0 }),
+      expect.objectContaining({
+        weekday: "wednesday",
+        tradeCount: 1,
+        tradeSubjectIds: [expect.any(String)],
+      }),
+      expect.objectContaining({ weekday: "thursday", tradeCount: 0 }),
+      expect.objectContaining({ weekday: "friday", tradeCount: 0 }),
+      expect.objectContaining({ weekday: "saturday", tradeCount: 0 }),
+      expect.objectContaining({ weekday: "sunday", tradeCount: 0 }),
+    ]);
     expect(snapshot.trades[0]?.resultRMetric).toMatchObject({
       value: null,
       nullReason: "missing_initial_risk",
@@ -259,6 +281,19 @@ describe("journal workspace snapshot", () => {
     });
     expect(snapshot.importHistory.map((receipt) => receipt.receiptId))
       .toEqual(["latest-import", "older-import"]);
+    expect(snapshot.importHistory[0]).toMatchObject({
+      sourceRows: 3,
+      acceptedRows: 2,
+      executionVersions: 2,
+      warningCount: 1,
+      rolledBackAtLabel: "Rolled back Jul 2, 2026 · 10:00 PM",
+    });
+    expect(snapshot.importHistory[1]).toMatchObject({
+      sourceRows: 1,
+      acceptedRows: 1,
+      executionVersions: 1,
+      rolledBackAtLabel: null,
+    });
     expect(snapshot.dailyJournal).toEqual([]);
     expect(snapshot.playbooks).toEqual([]);
   });
@@ -836,14 +871,27 @@ describe("journal workspace snapshot", () => {
     ]);
     const rescored = workspaceSnapshotFromLedger(ledger({
       dailyEntries: dailyEntries.map((entry, index) => (
-        index === 0 ? { ...entry, processScorePct: 7 } : entry
+        index === 0
+          ? { ...entry, processScorePct: 7, tags: ["Daily-only changed tag"] }
+          : entry
       )),
     }));
     const { dailyJournal: _dailyJournal, ...snapshotWithoutDailyJournal } = snapshot;
     const { dailyJournal: _rescoredDailyJournal, ...rescoredWithoutDailyJournal } = rescored;
     expect(rescoredWithoutDailyJournal).toEqual(snapshotWithoutDailyJournal);
+    expect(buildDirectionMixReport(rescored)).toEqual(buildDirectionMixReport(snapshot));
+    expect(buildOpeningWeekdayMixReport(rescored)).toEqual(
+      buildOpeningWeekdayMixReport(snapshot),
+    );
     expect(buildPlanAdherenceReport(rescored)).toEqual(buildPlanAdherenceReport(snapshot));
+    expect(buildReviewSessionCoverageReport(rescored)).toEqual(
+      buildReviewSessionCoverageReport(snapshot),
+    );
     expect(buildSetupPerformanceReport(rescored)).toEqual(buildSetupPerformanceReport(snapshot));
+    expect(buildMistakePatternsReport(rescored)).toEqual(buildMistakePatternsReport(snapshot));
+    expect(buildEmotionPatternsReport(rescored)).toEqual(buildEmotionPatternsReport(snapshot));
+    expect(buildSymbolBreakdownReport(rescored)).toEqual(buildSymbolBreakdownReport(snapshot));
+    expect(buildTagPatternsReport(rescored)).toEqual(buildTagPatternsReport(snapshot));
     expect(() => workspaceSnapshotFromLedger(ledger({
       dailyEntries: [...dailyEntries, { ...dailyEntries[0]!, id: "duplicate-head" }],
     }))).toThrow(/more than one head/);
@@ -910,5 +958,38 @@ describe("journal workspace snapshot", () => {
         name: "Orphaned",
       }],
     }))).toThrow(/facts exist without a workspace/);
+  });
+});
+
+describe("playbook definition report provenance", () => {
+  it("does not change governed report input while preserving snapshot facts", () => {
+    const base = ledger();
+    const historical = review("subject-report-provenance");
+    const withoutDefinition: JournalLedgerSnapshot = {
+      ...base,
+      tradeReviews: [{ ...historical, playbookDefinition: null }],
+    };
+    const withDefinition: JournalLedgerSnapshot = {
+      ...base,
+      tradeReviews: [{
+        ...historical,
+        playbookDefinition: {
+          id: "b".repeat(64),
+          versionId: "c".repeat(64),
+          revision: "d".repeat(64),
+        },
+      }],
+    };
+
+    expect(journalArchiveReportSha256(withDefinition)).toBe(
+      journalArchiveReportSha256(withoutDefinition),
+    );
+    expect(journalArchiveReportSha256({
+      ...withDefinition,
+      tradeReviews: [{
+        ...withDefinition.tradeReviews[0]!,
+        playbookName: "A different historical snapshot",
+      }],
+    })).not.toBe(journalArchiveReportSha256(withDefinition));
   });
 });

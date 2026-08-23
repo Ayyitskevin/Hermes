@@ -87,12 +87,13 @@ describe("SQLite journal export payload v2", () => {
       const first = await database.transaction(() => readSqliteJournalArchive(database));
       const second = await database.transaction(() => readSqliteJournalArchive(database));
       expect(first.stateSha256).toBe(second.stateSha256);
+      expect(first.payload.version).toBe(2);
       expect(first.tables.map((table) => table.name)).toEqual(SQLITE_JOURNAL_ARCHIVE_TABLES);
-      expect(first.tables.flatMap((table) => table.columns)).toHaveLength(280);
+      expect(first.tables.flatMap((table) => table.columns)).toHaveLength(314);
       const migrations = sqliteArchiveTable(first, "schema_migrations");
-      expect(migrations.rows).toHaveLength(5);
+      expect(migrations.rows).toHaveLength(6);
       expect(migrations.rows.every((row) => typeof row[0] === "string")).toBe(true);
-      expect(migrations.rows.map((row) => row[0])).toEqual(["1", "2", "3", "4", "5"]);
+      expect(migrations.rows.map((row) => row[0])).toEqual(["1", "2", "3", "4", "5", "6"]);
       expect(sqliteArchiveTable(first, "metric_definitions").rows).toHaveLength(2);
     } finally {
       await database.close();

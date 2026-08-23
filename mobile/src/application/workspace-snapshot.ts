@@ -163,6 +163,15 @@ function zonedDay(timestampUs: string, timeZone: string, label: string): ZonedDa
   };
 }
 
+export function importReceiptImportedAtLabel(
+  receipt: Readonly<Pick<JournalImportReceipt, "id" | "importedAtUs">>,
+  timeZone: string,
+): string {
+  validateTimeZone(timeZone);
+  const imported = zonedDay(receipt.importedAtUs, timeZone, `import ${receipt.id} time`);
+  return `Imported ${imported.dateLabel}, ${imported.year} · ${imported.timeLabel}`;
+}
+
 function dailyEntryDate(isoDate: string): Date {
   invariant(
     /^(?:19[7-9][0-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}$/.test(isoDate),
@@ -466,6 +475,7 @@ function mapTrade(
       tags: review?.tags ?? [],
       followedPlan: followedPlanForReview(review),
       playbook: review?.playbookName ?? null,
+      playbookDefinition: review?.playbookDefinition ?? null,
       rules: review?.rules ?? [],
       initialRisk: review?.initialRisk ?? null,
       plannedStop: review?.plannedStop ?? null,
@@ -705,29 +715,53 @@ function mapImport(
   invariant(receipt.accountId.length > 0 && receipt.accountId.trim() === receipt.accountId, `import ${receipt.id} has no account ID`);
   invariant(receipt.accountName.length > 0 && receipt.accountName.trim() === receipt.accountName, `import ${receipt.id} has no account name`);
   invariant(receipt.sourceName.length > 0 && receipt.sourceName.trim() === receipt.sourceName, `import ${receipt.id} has no source name`);
-  const imported = zonedDay(receipt.importedAtUs, timeZone, `import ${receipt.id} time`);
   validateReceiptCount(receipt.sourceRows, `import ${receipt.id} source rows`);
   validateReceiptCount(receipt.acceptedRows, `import ${receipt.id} accepted rows`);
   validateReceiptCount(receipt.rejectedRows, `import ${receipt.id} rejected rows`);
   validateReceiptCount(receipt.skippedRows, `import ${receipt.id} skipped rows`);
   validateReceiptCount(receipt.warningCount, `import ${receipt.id} warning count`);
   validateReceiptCount(receipt.executionCount, `import ${receipt.id} execution count`);
+  const categorizedRows = receipt.acceptedRows + receipt.rejectedRows + receipt.skippedRows;
+  invariant(
+    Number.isSafeInteger(categorizedRows) && categorizedRows === receipt.sourceRows,
+    `import ${receipt.id} source rows do not reconcile`,
+  );
+  invariant(
+    receipt.executionCount <= receipt.acceptedRows,
+    `import ${receipt.id} execution count exceeds accepted rows`,
+  );
+  const alreadyPresentRows = receipt.acceptedRows - receipt.executionCount;
+  invariant(
+    receipt.warningCount >= alreadyPresentRows,
+    `import ${receipt.id} warnings omit already-present accepted rows`,
+  );
+  let rolledBackAtLabel: string | null = null;
   if (receipt.rolledBackAtUs !== null) {
     const rolledBack = parseTimestampUs(receipt.rolledBackAtUs, `import ${receipt.id} rollback time`);
     const importedAt = parseTimestampUs(receipt.importedAtUs, `import ${receipt.id} time`);
     invariant(rolledBack >= importedAt, `import ${receipt.id} rollback predates its import`);
+    const rolledBackDay = zonedDay(
+      receipt.rolledBackAtUs,
+      timeZone,
+      `import ${receipt.id} rollback time`,
+    );
+    rolledBackAtLabel = `Rolled back ${rolledBackDay.dateLabel}, ${rolledBackDay.year} · ${rolledBackDay.timeLabel}`;
   }
   return {
     receiptId: receipt.id,
     accountLabel: receipt.accountName,
     sourceLabel: receipt.sourceName,
-    importedAtLabel: `Imported ${imported.dateLabel}, ${imported.year} · ${imported.timeLabel}`,
+    importedAtLabel: importReceiptImportedAtLabel(receipt, timeZone),
     executions: receipt.acceptedRows,
     accounts: accountCount,
+    sourceRows: receipt.sourceRows,
+    acceptedRows: receipt.acceptedRows,
+    executionVersions: receipt.executionCount,
     rejectedRows: receipt.rejectedRows,
     skippedRows: receipt.skippedRows,
     rolledBack: receipt.rolledBackAtUs !== null,
     warningCount: receipt.warningCount,
+    rolledBackAtLabel,
   };
 }
 

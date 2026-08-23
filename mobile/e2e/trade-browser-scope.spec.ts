@@ -76,6 +76,17 @@ test("account, activity range, search, and day scope compose without changing go
   await expect(page.locator("[data-plan-check]")).toContainText("2 demo accounts");
   await expect(page.locator("[data-setup-performance]")).toContainText("8 of 8 trades");
   await expect(page.locator("[data-setup-performance]")).toContainText("2 demo accounts");
+  await expect(page.locator("[data-symbol-breakdown]")).toContainText("8 current trades");
+  await expect(
+    page.locator("[data-symbol-breakdown-group-index] > summary strong")
+      .allTextContents(),
+  ).resolves.toEqual([
+    "AAPL · Stock",
+    "AMD · Stock",
+    "META · Stock",
+    "MSFT · Stock",
+    "NVDA · Stock",
+  ]);
 
   await page.getByRole("button", { name: "Trades", exact: true }).click();
   await expect(page.locator(".trade-card")).toHaveCount(2);
@@ -209,6 +220,8 @@ test("activity month controls navigate only months with local allocation evidenc
     await page.locator("#manual-executed-at").fill(input.executedAt);
     await page.getByRole("button", { name: "Review execution" }).click();
     await page.getByRole("button", { name: "Save execution" }).click();
+    await expect(page.locator("#manual-capture-review-title")).toBeFocused();
+    await page.getByRole("button", { name: "Dashboard", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
   };
 
@@ -229,6 +242,8 @@ test("activity month controls navigate only months with local allocation evidenc
   });
 
   const monthGroup = page.getByRole("group", { name: "Activity month" });
+  await expect(monthGroup.getByRole("heading", { name: "July 2026" })).toBeVisible();
+  await monthGroup.getByRole("button", { name: "Previous activity month" }).click();
   await expect(monthGroup.getByRole("heading", { name: "June 2026" })).toBeVisible();
   await expect(page.locator("button[data-calendar-day]")).toHaveCount(1);
   await expect(monthGroup.getByRole("button", { name: "Previous activity month" })).toBeDisabled();
@@ -251,5 +266,22 @@ test("activity month controls navigate only months with local allocation evidenc
   await expect(page.locator("#route-announcer")).toHaveText(
     "Showing June 2026 trading activity.",
   );
-  await expect(page.getByRole("button", { name: /Open Tuesday, June 30, 2026/ })).toBeVisible();
+  const june30 = page.getByRole("button", { name: /Open Tuesday, June 30, 2026/ });
+  await expect(june30).toBeVisible();
+  await june30.click();
+  const crossMonthNext = page.getByRole("button", {
+    name: "Next activity day: Wednesday, July 1, 2026",
+  });
+  await crossMonthNext.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", {
+    name: "Wednesday, July 1, 2026",
+  })).toBeFocused();
+  await expect(page.locator("#route-announcer")).toContainText(
+    "Next activity day. Trades for Wednesday, July 1, 2026.",
+  );
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await expect(monthGroup.getByRole("heading", { name: "July 2026" })).toBeVisible();
+  await expect(page.locator('button[data-calendar-day="2026-07-01"]'))
+    .toHaveAttribute("aria-pressed", "true");
 });

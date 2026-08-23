@@ -1,5 +1,8 @@
 import type { JournalApplication } from "../application/journal-application";
-import type { PreparedCsvImport } from "../application/journal-store";
+import type {
+  CsvImportCommitResult,
+  PreparedCsvImport,
+} from "../application/journal-store";
 import {
   DEFAULT_CSV_LIMITS,
   type CsvAssetClass,
@@ -9,6 +12,7 @@ import {
 } from "../core/csv";
 import { escapeHtml } from "../core/html";
 import type { JournalWorkspaceSnapshot } from "../core/types";
+import { focusChromeSafeElement } from "./focus-chrome-safe";
 
 const CSV_FIELDS: ReadonlyArray<{ readonly id: CsvImportField; readonly label: string }> = [
   { id: "executionId", label: "Execution ID (optional)" },
@@ -29,9 +33,9 @@ function countNoun(count: number, singular: string, plural = `${singular}s`): st
 export function importTool(snapshot: JournalWorkspaceSnapshot): string {
   const defaultTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const accountValue = "";
-  return `<article class="card import-tool" aria-labelledby="import-tool-title">
+  return `<article class="card import-tool" data-import-tool aria-labelledby="import-tool-title">
     <p class="card-label">GENERIC BROKER CSV</p>
-    <h2 id="import-tool-title">Import executions</h2>
+    <h2 id="import-tool-title" data-import-tool-title tabindex="-1">Import executions</h2>
     <p>Hermes previews and validates the file before one atomic on-device commit. Required columns: symbol, side, quantity, price, and execution time.</p>
     <form id="csv-import-form" novalidate>
       <div class="field-grid">
@@ -43,8 +47,8 @@ export function importTool(snapshot: JournalWorkspaceSnapshot): string {
       </div>
       <p class="helper-text" id="import-asset-class-help">Required for every file. A mapped asset-class cell overrides this fallback; a blank mapped cell uses it. Only Stock and ETF are supported.</p>
       <p class="helper-text">Timestamps without an offset use the selected IANA time zone. The first journal version intentionally prevents mixed-currency aggregation.</p>
-      <button class="primary-button" type="submit">Preview CSV</button>
-      <p id="import-status" class="result-count" role="status" aria-live="polite"></p>
+      <button class="primary-button" type="submit" data-import-preview-submit>Preview CSV</button>
+      <p id="import-status" class="result-count" role="status" aria-live="polite" tabindex="-1"></p>
       <div id="import-preview"></div>
     </form>
   </article>`;
@@ -115,7 +119,7 @@ function preparedPreviewTemplate(prepared: PreparedCsvImport): string {
     ${headers.map((header, index) => `<option value="${index}" ${mapping?.[field.id] === index ? "selected" : ""}>${escapeHtml(header || `Column ${index + 1}`)}</option>`).join("")}
   </select></label>`).join("");
   return `<section class="import-preview-card" aria-labelledby="preview-title">
-    <div class="section-title"><div><p class="card-label">VALIDATION PREVIEW</p><h3 id="preview-title">${preview.status === "ready" ? "Ready to import" : "Needs attention"}</h3></div><span>${preview.validRows} valid · ${preview.rejectedRows} rejected · ${preview.skippedRows} skipped</span></div>
+    <div class="section-title"><div><p class="card-label">VALIDATION PREVIEW</p><h3 id="preview-title" tabindex="-1">${preview.status === "ready" ? "Ready to import" : "Needs attention"}</h3></div><span>${preview.validRows} valid · ${preview.rejectedRows} rejected · ${preview.skippedRows} skipped</span></div>
     <p class="helper-text">Fallback asset class: <strong>${prepared.defaultAssetClass === "etf" ? "ETF" : "Stock"}</strong>. Mapped nonblank class values override it under the CSV asset-class v1 contract.</p>
     ${headers.length === 0 ? "" : `<details class="mapping-details" ${preview.status === "invalid" ? "open" : ""}><summary>Review column mapping</summary><div class="field-grid">${selects}</div></details>`}
     ${issueRows.length === 0 ? "" : `<ul class="issue-list">${issueRows}${remainingIssueCount === 0 ? "" : `<li>And ${remainingIssueCount} more issues. Correct the source file or mapping and preview again.</li>`}</ul>`}
@@ -127,7 +131,11 @@ function preparedPreviewTemplate(prepared: PreparedCsvImport): string {
 export function bindImportForm(
   root: HTMLElement,
   application: JournalApplication,
-  refresh: (announcement: string) => Promise<void>,
+  refresh: (
+    result: CsvImportCommitResult,
+    announcement: string,
+  ) => Promise<void>,
+  beginCapture: () => void,
 ): void {
   const form = root.querySelector<HTMLFormElement>("#csv-import-form");
   const fileInput = root.querySelector<HTMLInputElement>("#import-file");
@@ -139,6 +147,19 @@ export function bindImportForm(
   let rawInput: string | null = null;
   let sourceName: string | null = null;
   let prepared: PreparedCsvImport | null = null;
+  let previewGeneration = 0;
+  let previewing = false;
+
+  const focusFeedback = (target: HTMLElement): void => {
+    focusChromeSafeElement(root, target, "nearest");
+  };
+
+  const clearPreparedFile = (): void => {
+    prepared = null;
+    rawInput = null;
+    sourceName = null;
+    previewContainer.innerHTML = "";
+  };
 
   const selectedAssetClass = (): CsvAssetClass => {
     if (assetClassSelect.value === "stock" || assetClassSelect.value === "etf") {
@@ -180,28 +201,90 @@ export function bindImportForm(
       if (!(button instanceof HTMLButtonElement) || prepared === null) return;
       button.disabled = true;
       status.textContent = "Writing one atomic journal transaction…";
+      let result: CsvImportCommitResult;
       try {
-        const result = await application.commitCsv(prepared);
-        const alreadyPresent = result.receipt.acceptedRows - result.receipt.executionCount;
-        const announcement = result.outcome === "duplicate"
-          ? "This exact CSV was already imported; no records were duplicated."
-          : `${countNoun(result.receipt.acceptedRows, "execution")} accepted with a reversible receipt${alreadyPresent === 0 ? "." : `; ${countNoun(alreadyPresent, "execution")} already existed.`}`;
-        status.textContent = announcement;
-        await refresh(announcement);
-        root.querySelector<HTMLElement>("#screen")?.focus({ preventScroll: true });
+        result = await application.commitCsv(prepared);
       } catch (error) {
         button.disabled = false;
         status.textContent = error instanceof Error ? error.message : "The import was rolled back after an unexpected error.";
+        return;
+      }
+      const alreadyPresent = result.receipt.acceptedRows - result.receipt.executionCount;
+      const reconciliation =
+        `${countNoun(result.receipt.acceptedRows, "accepted row")} = ` +
+        `${countNoun(result.receipt.executionCount, "new or restored execution version")} + ` +
+        countNoun(alreadyPresent, "already-present row");
+      const announcement = result.outcome === "duplicate"
+        ? `This exact CSV was already imported; its existing receipt records ${reconciliation}. No records were duplicated.`
+        : `${reconciliation}; reversible receipt created.`;
+      status.textContent = announcement;
+
+      const lockKnownCommit = (): void => {
+        form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
+          "input, select, button",
+        ).forEach((control) => { control.disabled = true; });
+        button.textContent = "Import saved";
+      };
+      const showRefreshOnlyRecovery = (): void => {
+        lockKnownCommit();
+        root.querySelector("[data-import-refresh-retry]")?.remove();
+        const recoveryHost = form.isConnected && previewContainer.isConnected
+          ? previewContainer
+          : root.querySelector<HTMLElement>("#screen");
+        if (recoveryHost === null) {
+          throw new Error("The confirmed import refresh recovery has no visible host.");
+        }
+        const recovery = document.createElement("section");
+        recovery.className = "card form-error import-refresh-recovery";
+        recovery.dataset.importRefreshRetry = "";
+        recovery.setAttribute("aria-labelledby", "import-refresh-retry-title");
+        recovery.innerHTML = `<h4 id="import-refresh-retry-title" tabindex="-1">Import saved; review continuation needs attention</h4><p><strong>Do not import the CSV again.</strong> Retry only the receipt refresh; Hermes will not read, prepare, or commit the file again.</p><button class="secondary-button" type="button" data-import-refresh-retry-button>Retry receipt refresh</button><p class="helper-text" data-import-refresh-retry-status role="status" aria-live="polite" tabindex="-1"></p>`;
+        recoveryHost.append(recovery);
+        const retry = recovery.querySelector<HTMLButtonElement>(
+          "button[data-import-refresh-retry-button]",
+        );
+        const retryStatus = recovery.querySelector<HTMLElement>(
+          "[data-import-refresh-retry-status]",
+        );
+        if (retry === null || retryStatus === null) {
+          throw new Error("The confirmed import refresh recovery could not be created.");
+        }
+        retry.addEventListener("click", async () => {
+          retry.disabled = true;
+          recovery.setAttribute("aria-busy", "true");
+          retryStatus.textContent = "Reloading only the confirmed immutable receipt.";
+          try {
+            await refresh(result, announcement);
+          } catch {
+            if (!recovery.isConnected) return;
+            retry.disabled = false;
+            recovery.removeAttribute("aria-busy");
+            retryStatus.textContent = "Receipt refresh could not finish. Try again; do not import the CSV again.";
+            focusFeedback(retryStatus);
+          }
+        });
+        const heading = recovery.querySelector<HTMLElement>("#import-refresh-retry-title");
+        if (heading !== null) focusFeedback(heading);
+      };
+      try {
+        await refresh(result, announcement);
+      } catch {
+        showRefreshOnlyRecovery();
       }
     });
     if (focusField !== undefined) {
-      if (next.preview.status === "ready") commitButton?.focus();
-      else previewContainer.querySelector<HTMLSelectElement>(`[data-csv-field="${focusField}"]`)?.focus();
+      const target = next.preview.status === "ready"
+        ? commitButton
+        : previewContainer.querySelector<HTMLSelectElement>(`[data-csv-field="${focusField}"]`);
+      if (target !== null) focusFeedback(target);
     }
   };
 
   const invalidateOptions = (): void => {
-    if (prepared === null) return;
+    const wasPreviewing = previewing;
+    previewGeneration += 1;
+    previewing = false;
+    if (prepared === null && !wasPreviewing) return;
     prepared = null;
     previewContainer.innerHTML = "";
     status.textContent = "Import options changed. Preview the CSV again before committing.";
@@ -224,13 +307,13 @@ export function bindImportForm(
   });
 
   fileInput.addEventListener("change", () => {
-    prepared = null;
-    rawInput = null;
-    sourceName = null;
-    previewContainer.innerHTML = "";
+    previewGeneration += 1;
+    previewing = false;
+    clearPreparedFile();
     assetClassSelect.value = "";
     assetClassSelect.removeAttribute("aria-invalid");
     const file = fileInput.files?.[0];
+    if (file !== undefined) beginCapture();
     status.textContent = file === undefined
       ? "Choose a CSV file."
       : `${file.name} selected. Choose a fallback asset class, then preview it.`;
@@ -238,9 +321,13 @@ export function bindImportForm(
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const previewAttempt = ++previewGeneration;
+    previewing = false;
     const file = fileInput.files?.[0];
     if (file === undefined) {
+      clearPreparedFile();
       status.textContent = "Choose a CSV file first.";
+      focusFeedback(status);
       return;
     }
     if (assetClassSelect.value !== "stock" && assetClassSelect.value !== "etf") {
@@ -251,21 +338,31 @@ export function bindImportForm(
       return;
     }
     if (file.size > DEFAULT_CSV_LIMITS.maxBytes) {
+      clearPreparedFile();
       status.textContent = `CSV is ${file.size} bytes; the limit is ${DEFAULT_CSV_LIMITS.maxBytes} bytes.`;
-      previewContainer.innerHTML = "";
+      focusFeedback(status);
       return;
     }
     status.textContent = "Reading and validating locally…";
+    previewing = true;
     try {
-      rawInput = await file.text();
+      const nextRawInput = await file.text();
+      if (previewAttempt !== previewGeneration || fileInput.files?.[0] !== file) return;
+      previewing = false;
+      rawInput = nextRawInput;
       sourceName = file.name.trim() || "broker.csv";
       renderPrepared(application.prepareCsv(selection()));
       status.textContent = prepared?.preview.status === "ready"
         ? "Preview is ready. Confirm the mapping and execution count."
         : "Resolve the preview errors before import.";
+      const previewTitle = previewContainer.querySelector<HTMLElement>("#preview-title");
+      if (previewTitle !== null) focusFeedback(previewTitle);
     } catch (error) {
-      previewContainer.innerHTML = "";
+      if (previewAttempt !== previewGeneration || fileInput.files?.[0] !== file) return;
+      previewing = false;
+      clearPreparedFile();
       status.textContent = error instanceof Error ? error.message : "Could not preview this CSV.";
+      focusFeedback(status);
     }
   });
 }

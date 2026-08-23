@@ -8,8 +8,17 @@ import type {
   JournalWorkspaceSnapshot,
   TradePreview,
 } from "../core/types";
+import {
+  TRADE_REVIEW_LABEL_LIMIT,
+  TRADE_REVIEW_LIST_LIMIT,
+} from "./prepare-trade-review";
 
 export const TRADE_BROWSER_SEARCH_MAX_CODE_POINTS = 200;
+
+export type TradeBrowserAssetClassFilter = "all" | "stock" | "etf";
+export type TradeBrowserDirectionFilter = "all" | "long" | "short";
+export type TradeBrowserPositionFilter = "all" | "open" | "closed";
+export type TradeBrowserReviewFilter = "all" | "pending" | "draft" | "completed";
 
 export interface TradeBrowserState {
   /** One stable ledger account ID, or null for every account. */
@@ -24,6 +33,19 @@ export interface TradeBrowserState {
   readonly calendarMonth: string | null;
   /** Ephemeral text filter over already scoped trade cards. */
   readonly query: string;
+  /** Ephemeral exact facets over visible cards; they never redefine financial scope. */
+  readonly assetClass: TradeBrowserAssetClassFilter;
+  readonly direction: TradeBrowserDirectionFilter;
+  readonly positionState: TradeBrowserPositionFilter;
+  readonly reviewState: TradeBrowserReviewFilter;
+  /** Exact current classified setup, or null for every assigned setup. */
+  readonly setup: string | null;
+  /** Exact current trade-review labels, or null for every assigned value. */
+  readonly mistake: string | null;
+  readonly emotion: string | null;
+  readonly tag: string | null;
+  /** Exact current playbook assignment, or null for every assigned playbook. */
+  readonly playbook: string | null;
 }
 
 export const EMPTY_TRADE_BROWSER_STATE: TradeBrowserState = Object.freeze({
@@ -33,6 +55,15 @@ export const EMPTY_TRADE_BROWSER_STATE: TradeBrowserState = Object.freeze({
   selectedDay: null,
   calendarMonth: null,
   query: "",
+  assetClass: "all",
+  direction: "all",
+  positionState: "all",
+  reviewState: "all",
+  setup: null,
+  mistake: null,
+  emotion: null,
+  tag: null,
+  playbook: null,
 });
 
 export interface TradeBrowserEvidence {
@@ -53,11 +84,21 @@ export interface TradeBrowserCalendar {
   readonly scopedSessionCount: number;
 }
 
+export interface TradeBrowserReviewFacetOptions {
+  readonly setups: readonly string[];
+  readonly mistakes: readonly string[];
+  readonly emotions: readonly string[];
+  readonly tags: readonly string[];
+  readonly playbooks: readonly string[];
+}
+
 export interface TradeBrowserResult {
   readonly state: TradeBrowserState;
   /** A stale day request is reported with empty evidence so callers cannot broaden silently. */
   readonly invalidatedSelectedDay: string | null;
   readonly isFiltered: boolean;
+  /** Search/facets affect visible cards only, never scope evidence or totals. */
+  readonly hasViewFilters: boolean;
   readonly accountLabel: string;
   readonly dateLabel: string;
   readonly scopeLabel: string;
@@ -65,14 +106,91 @@ export interface TradeBrowserResult {
   readonly scopedCalendar: readonly CalendarSession[];
   readonly calendar: TradeBrowserCalendar;
   readonly selectedSession: CalendarSession | null;
+  /** Exact current trade assignments across the whole workspace, independent of scope. */
+  readonly reviewFacetOptions: TradeBrowserReviewFacetOptions;
   /** Account/date/day scoped trades before text search. */
   readonly evidence: readonly TradeBrowserEvidence[];
-  /** Text-search result. Search never changes the exact scope summary. */
+  /** Search/facet result. Visibility filters never change the exact scope summary. */
   readonly visibleEvidence: readonly TradeBrowserEvidence[];
   readonly contributionPnlExact: string;
   readonly contributionPnl: number;
   readonly allocationCount: number;
   readonly activityDayCount: number;
+}
+
+export type ScopedActivityDayDirection = "previous" | "next";
+
+export interface ScopedActivityDayNeighbors {
+  readonly current: CalendarSession;
+  readonly previous: CalendarSession | null;
+  readonly next: CalendarSession | null;
+  /** One-based position inside the retained account/date activity cohort. */
+  readonly position: number;
+  readonly count: number;
+}
+
+/**
+ * Resolves adjacent activity days from the exact account/date cohort.
+ * Search, card facets, and the currently displayed month never redefine it.
+ */
+export function scopedActivityDayNeighbors(
+  browser: TradeBrowserResult,
+): ScopedActivityDayNeighbors {
+  const selected = browser.selectedSession;
+  const selectedDay = browser.state.selectedDay;
+  if (selected === null || selectedDay === null) {
+    throw new Error("Scoped activity-day navigation requires one selected day.");
+  }
+  if (browser.invalidatedSelectedDay !== null) {
+    throw new Error("Scoped activity-day navigation cannot use an invalidated day.");
+  }
+  const canonicalSelectedDay = canonicalIsoDate(
+    selectedDay,
+    "Selected scoped activity day",
+  );
+  if (
+    canonicalSelectedDay !== selected.isoDate
+    || browser.state.calendarMonth !== selectedDay.slice(0, 7)
+    || browser.calendar.month !== selectedDay.slice(0, 7)
+  ) {
+    throw new Error("Selected scoped activity-day identity does not reconcile.");
+  }
+  if (browser.calendar.scopedSessionCount !== browser.scopedCalendar.length) {
+    throw new Error("Scoped activity-day count does not reconcile.");
+  }
+
+  let selectedIndex = -1;
+  let previousIsoDate: string | null = null;
+  for (const [index, session] of browser.scopedCalendar.entries()) {
+    const isoDate = canonicalIsoDate(session.isoDate, "Scoped activity day");
+    if (isoDate === null) {
+      throw new Error("Scoped activity-day identity is unavailable.");
+    }
+    if (
+      previousIsoDate !== null
+      && stableCompare(previousIsoDate, isoDate) >= 0
+    ) {
+      throw new Error("Scoped activity days must be unique and strictly ascending.");
+    }
+    previousIsoDate = isoDate;
+    if (isoDate === selectedDay) {
+      if (selectedIndex !== -1 || session !== selected) {
+        throw new Error("Selected scoped activity day is duplicated or detached.");
+      }
+      selectedIndex = index;
+    }
+  }
+  if (selectedIndex === -1) {
+    throw new Error("Selected scoped activity day is missing from its retained cohort.");
+  }
+
+  return Object.freeze({
+    current: selected,
+    previous: browser.scopedCalendar[selectedIndex - 1] ?? null,
+    next: browser.scopedCalendar[selectedIndex + 1] ?? null,
+    position: selectedIndex + 1,
+    count: browser.scopedCalendar.length,
+  });
 }
 
 const FULL_DATE = new Intl.DateTimeFormat("en-US", {
@@ -87,6 +205,8 @@ const MONTH_LABEL = new Intl.DateTimeFormat("en-US", {
   month: "long",
   timeZone: "UTC",
 });
+
+const UNCLASSIFIED_SETUP_PLACEHOLDER = "Unclassified";
 
 function stableCompare(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -134,6 +254,145 @@ function canonicalSearchQuery(raw: string): string {
   return normalized;
 }
 
+function canonicalFacet<Value extends string>(
+  raw: unknown,
+  allowed: readonly Value[],
+  label: string,
+): Value {
+  if (typeof raw !== "string" || !allowed.includes(raw as Value)) {
+    throw new Error(`${label} is not a supported trade-card filter.`);
+  }
+  return raw as Value;
+}
+
+function characterCount(value: string): number {
+  return [...value].length;
+}
+
+function hasControlCharacter(value: string): boolean {
+  return [...value].some((character) => {
+    const codePoint = character.codePointAt(0);
+    return codePoint !== undefined
+      && (codePoint < 32 || (codePoint >= 127 && codePoint <= 159));
+  });
+}
+
+/** Mirrors the normalized label contract used by prepareTradeReview. */
+export function normalizedTradeReviewLabel(raw: unknown, label: string): string {
+  if (typeof raw !== "string" || hasControlCharacter(raw)) {
+    throw new Error(`${label} must use visible single-line text.`);
+  }
+  const normalized = raw.normalize("NFC").trim().replace(/\s+/gu, " ");
+  if (
+    normalized.length === 0
+    || characterCount(normalized) > TRADE_REVIEW_LABEL_LIMIT
+    || characterCount(normalized.toLocaleLowerCase("en-US")) > TRADE_REVIEW_LABEL_LIMIT
+  ) {
+    throw new Error(
+      `${label} must contain 1-${TRADE_REVIEW_LABEL_LIMIT} visible characters.`,
+    );
+  }
+  return normalized;
+}
+
+function canonicalReviewFacet(raw: unknown, label: string): string | null {
+  return raw === null ? null : normalizedTradeReviewLabel(raw, label);
+}
+
+function validateCurrentReviewLabels(
+  raw: unknown,
+  label: string,
+  tradeSubjectId: string,
+): void {
+  if (!Array.isArray(raw) || raw.length > TRADE_REVIEW_LIST_LIMIT) {
+    throw new Error(
+      `Trade ${tradeSubjectId} ${label} must contain at most ${TRADE_REVIEW_LIST_LIMIT} labels.`,
+    );
+  }
+  const identities = new Set<string>();
+  for (const value of raw) {
+    const normalized = normalizedTradeReviewLabel(
+      value,
+      `Trade ${tradeSubjectId} ${label} value`,
+    );
+    if (normalized !== value) {
+      throw new Error(`Trade ${tradeSubjectId} ${label} value is not normalized.`);
+    }
+    const identity = normalized.toLocaleLowerCase("en-US");
+    if (identities.has(identity)) {
+      throw new Error(`Trade ${tradeSubjectId} ${label} repeats a label.`);
+    }
+    identities.add(identity);
+  }
+}
+
+function validateCurrentOptionalReviewLabel(
+  raw: unknown,
+  label: string,
+  tradeSubjectId: string,
+): void {
+  if (raw === null) return;
+  const normalized = normalizedTradeReviewLabel(raw, `Trade ${tradeSubjectId} ${label}`);
+  if (normalized !== raw) {
+    throw new Error(`Trade ${tradeSubjectId} ${label} is not normalized.`);
+  }
+}
+
+function validateCurrentSetup(trade: TradePreview): void {
+  if (typeof trade.hasClassifiedSetup !== "boolean") {
+    throw new Error(
+      `Trade ${trade.tradeSubjectId} setup classification must be boolean.`,
+    );
+  }
+  if (!trade.hasClassifiedSetup) {
+    if (trade.setup !== UNCLASSIFIED_SETUP_PLACEHOLDER) {
+      throw new Error(
+        `Trade ${trade.tradeSubjectId} unclassified setup must use the canonical ${UNCLASSIFIED_SETUP_PLACEHOLDER} placeholder.`,
+      );
+    }
+    return;
+  }
+  const normalized = normalizedTradeReviewLabel(
+    trade.setup,
+    `Trade ${trade.tradeSubjectId} setup`,
+  );
+  if (normalized !== trade.setup) {
+    throw new Error(`Trade ${trade.tradeSubjectId} setup is not normalized.`);
+  }
+}
+
+function freezeMetricEvidence(
+  metric: TradePreview["resultRMetric"],
+): TradePreview["resultRMetric"] {
+  return Object.freeze({
+    ...metric,
+    numerator: metric.numerator === null
+      ? null
+      : Object.freeze({ ...metric.numerator }),
+    denominator: metric.denominator === null
+      ? null
+      : Object.freeze({ ...metric.denominator }),
+  }) as TradePreview["resultRMetric"];
+}
+
+export function freezeTradePreview(trade: TradePreview): TradePreview {
+  return Object.freeze({
+    ...trade,
+    resultRMetric: freezeMetricEvidence(trade.resultRMetric),
+    percentReturnMetric: freezeMetricEvidence(trade.percentReturnMetric),
+    mistakes: Object.freeze([...trade.mistakes]),
+    reviewSessionDates: Object.freeze([...trade.reviewSessionDates]),
+    tags: Object.freeze([...trade.tags]),
+    rules: Object.freeze(trade.rules.map((rule) => Object.freeze({ ...rule }))),
+    initialRisk: trade.initialRisk === null
+      ? null
+      : Object.freeze({ ...trade.initialRisk }),
+    executions: Object.freeze(
+      trade.executions.map((execution) => Object.freeze({ ...execution })),
+    ),
+  });
+}
+
 function displayNumber(raw: string, label: string): number {
   const value = Number(raw);
   if (!Number.isFinite(value)) {
@@ -178,7 +437,32 @@ function validateSnapshotIdentity(snapshot: JournalWorkspaceSnapshot): Map<strin
         `Trade ${trade.tradeSubjectId} account label does not match its stable account.`,
       );
     }
-    trades.set(trade.tradeSubjectId, trade);
+    canonicalFacet(
+      trade.assetClass,
+      ["stock", "etf"] as const,
+      `Trade ${trade.tradeSubjectId} asset class`,
+    );
+    canonicalFacet(
+      trade.side,
+      ["long", "short"] as const,
+      `Trade ${trade.tradeSubjectId} direction`,
+    );
+    canonicalFacet(
+      trade.status,
+      ["open", "closed"] as const,
+      `Trade ${trade.tradeSubjectId} position state`,
+    );
+    canonicalFacet(
+      trade.reviewStatus,
+      ["pending", "draft", "completed"] as const,
+      `Trade ${trade.tradeSubjectId} review state`,
+    );
+    validateCurrentSetup(trade);
+    validateCurrentReviewLabels(trade.mistakes, "mistakes", trade.tradeSubjectId);
+    validateCurrentOptionalReviewLabel(trade.emotion, "emotion", trade.tradeSubjectId);
+    validateCurrentReviewLabels(trade.tags, "tags", trade.tradeSubjectId);
+    validateCurrentOptionalReviewLabel(trade.playbook, "playbook", trade.tradeSubjectId);
+    trades.set(trade.tradeSubjectId, freezeTradePreview(trade));
     counts.set(trade.accountId, (counts.get(trade.accountId) ?? 0) + 1);
   }
   for (const option of snapshot.accountOptions) {
@@ -187,6 +471,30 @@ function validateSnapshotIdentity(snapshot: JournalWorkspaceSnapshot): Map<strin
     }
   }
   return trades;
+}
+
+function reviewFacetOptions(
+  trades: ReadonlyMap<string, TradePreview>,
+): TradeBrowserReviewFacetOptions {
+  const setups = new Set<string>();
+  const mistakes = new Set<string>();
+  const emotions = new Set<string>();
+  const tags = new Set<string>();
+  const playbooks = new Set<string>();
+  for (const trade of trades.values()) {
+    if (trade.hasClassifiedSetup) setups.add(trade.setup);
+    for (const mistake of trade.mistakes) mistakes.add(mistake);
+    if (trade.emotion !== null) emotions.add(trade.emotion);
+    for (const tag of trade.tags) tags.add(tag);
+    if (trade.playbook !== null) playbooks.add(trade.playbook);
+  }
+  return Object.freeze({
+    setups: Object.freeze([...setups].sort(stableCompare)),
+    mistakes: Object.freeze([...mistakes].sort(stableCompare)),
+    emotions: Object.freeze([...emotions].sort(stableCompare)),
+    tags: Object.freeze([...tags].sort(stableCompare)),
+    playbooks: Object.freeze([...playbooks].sort(stableCompare)),
+  });
 }
 
 function validateSession(
@@ -336,10 +644,39 @@ function matchesSearch(evidence: TradeBrowserEvidence, query: string): boolean {
     trade.reviewStatus,
     trade.setup,
     trade.emotion ?? "",
+    trade.playbook ?? "",
     ...trade.mistakes,
     ...trade.tags,
   ].join(" ").normalize("NFKC").toLocaleLowerCase("en-US");
   return searchable.includes(query);
+}
+
+function matchesFacets(
+  evidence: TradeBrowserEvidence,
+  facets: Pick<
+    TradeBrowserState,
+    | "assetClass"
+    | "direction"
+    | "positionState"
+    | "reviewState"
+    | "setup"
+    | "mistake"
+    | "emotion"
+    | "tag"
+    | "playbook"
+  >,
+): boolean {
+  const trade = evidence.trade;
+  return (facets.assetClass === "all" || trade.assetClass === facets.assetClass)
+    && (facets.direction === "all" || trade.side === facets.direction)
+    && (facets.positionState === "all" || trade.status === facets.positionState)
+    && (facets.reviewState === "all" || trade.reviewStatus === facets.reviewState)
+    && (facets.setup === null
+      || (trade.hasClassifiedSetup && trade.setup === facets.setup))
+    && (facets.mistake === null || trade.mistakes.includes(facets.mistake))
+    && (facets.emotion === null || trade.emotion === facets.emotion)
+    && (facets.tag === null || trade.tags.includes(facets.tag))
+    && (facets.playbook === null || trade.playbook === facets.playbook);
 }
 
 function dateLabel(from: string | null, through: string | null): string {
@@ -354,11 +691,27 @@ function dateLabel(from: string | null, through: string | null): string {
     : `From ${displayDate(from)}`;
 }
 
+function selectedAccountLabel(
+  snapshot: JournalWorkspaceSnapshot,
+  accountId: string,
+): string {
+  const index = snapshot.accountOptions.findIndex((option) => option.id === accountId);
+  const account = snapshot.accountOptions[index];
+  if (account === undefined) return "Unavailable account";
+  const duplicateCount = snapshot.accountOptions.filter((option) => (
+    option.label === account.label
+  )).length;
+  return duplicateCount > 1
+    ? `${account.label} · account ${index + 1} of ${snapshot.accountOptions.length}`
+    : account.label;
+}
+
 export function buildTradeBrowser(
   snapshot: JournalWorkspaceSnapshot,
   input: TradeBrowserState = EMPTY_TRADE_BROWSER_STATE,
 ): TradeBrowserResult {
   const trades = validateSnapshotIdentity(snapshot);
+  const availableReviewFacets = reviewFacetOptions(trades);
   const activityFrom = canonicalIsoDate(input.activityFrom, "Activity start");
   const activityThrough = canonicalIsoDate(input.activityThrough, "Activity end");
   if (
@@ -375,6 +728,31 @@ export function buildTradeBrowser(
     throw new Error("The selected account is no longer available in this journal.");
   }
   const query = canonicalSearchQuery(input.query);
+  const assetClass = canonicalFacet(
+    input.assetClass,
+    ["all", "stock", "etf"] as const,
+    "Asset class",
+  );
+  const direction = canonicalFacet(
+    input.direction,
+    ["all", "long", "short"] as const,
+    "Direction",
+  );
+  const positionState = canonicalFacet(
+    input.positionState,
+    ["all", "open", "closed"] as const,
+    "Position state",
+  );
+  const reviewState = canonicalFacet(
+    input.reviewState,
+    ["all", "pending", "draft", "completed"] as const,
+    "Review state",
+  );
+  const setup = canonicalReviewFacet(input.setup, "Setup filter");
+  const mistake = canonicalReviewFacet(input.mistake, "Mistake filter");
+  const emotion = canonicalReviewFacet(input.emotion, "Emotion filter");
+  const tag = canonicalReviewFacet(input.tag, "Tag filter");
+  const playbook = canonicalReviewFacet(input.playbook, "Playbook filter");
   const requestedDay = canonicalIsoDate(input.selectedDay, "Selected activity day");
   const requestedMonth = canonicalMonth(input.calendarMonth);
 
@@ -412,7 +790,20 @@ export function buildTradeBrowser(
       : [selectedSession];
   const evidence = evidenceForSessions(evidenceSessions, trades);
   const visibleEvidence = Object.freeze(
-    evidence.filter((item) => matchesSearch(item, query)),
+    evidence.filter((item) => (
+      matchesFacets(item, {
+        assetClass,
+        direction,
+        positionState,
+        reviewState,
+        setup,
+        mistake,
+        emotion,
+        tag,
+        playbook,
+      })
+      && matchesSearch(item, query)
+    )),
   );
   const contributionPnlExact = sumSignedDecimals(
     evidence.map((item) => item.contributionPnlExact),
@@ -440,8 +831,7 @@ export function buildTradeBrowser(
       : snapshot.accountOptions.length === 1
         ? snapshot.accountOptions[0]?.label ?? "All accounts"
         : "All accounts"
-    : snapshot.accountOptions.find((option) => option.id === input.accountId)?.label
-      ?? "Unavailable account";
+    : selectedAccountLabel(snapshot, input.accountId);
   const scopeDateLabel = dateLabel(activityFrom, activityThrough);
   const state = Object.freeze({
     accountId: input.accountId,
@@ -450,12 +840,31 @@ export function buildTradeBrowser(
     selectedDay: selectedSession?.isoDate ?? null,
     calendarMonth: month,
     query,
+    assetClass,
+    direction,
+    positionState,
+    reviewState,
+    setup,
+    mistake,
+    emotion,
+    tag,
+    playbook,
   });
 
   return Object.freeze({
     state,
     invalidatedSelectedDay,
     isFiltered: input.accountId !== null || activityFrom !== null || activityThrough !== null,
+    hasViewFilters: query.length > 0
+      || assetClass !== "all"
+      || direction !== "all"
+      || positionState !== "all"
+      || reviewState !== "all"
+      || setup !== null
+      || mistake !== null
+      || emotion !== null
+      || tag !== null
+      || playbook !== null,
     accountLabel,
     dateLabel: scopeDateLabel,
     scopeLabel: `${accountLabel} · ${scopeDateLabel}`,
@@ -471,6 +880,7 @@ export function buildTradeBrowser(
       scopedSessionCount: scopedCalendar.length,
     }),
     selectedSession,
+    reviewFacetOptions: availableReviewFacets,
     evidence,
     visibleEvidence,
     contributionPnlExact,

@@ -4,17 +4,25 @@ import { SessionJournalStore } from "../adapters/session-journal-store";
 import { parseJournalArchive } from "./journal-archive";
 import type {
   DailyJournalCommitResult,
+  JournalPlaybookDefinitionRecord,
+  PlaybookDefinitionCommitResult,
   JournalRestoreCommitResult,
   ManualExecutionCommitResult,
   PreparedTradeReviewBatch,
   TradeReviewCommitResult,
 } from "./journal-store";
-import { JournalRestoreError, JournalTradeReviewError } from "./journal-store";
+import {
+  JournalDailyEntryError,
+  JournalRestoreError,
+  JournalTradeReviewError,
+} from "./journal-store";
 import {
   DailyJournalCommitStatusUncertainError,
   JournalApplication,
   JournalRestoreCommitStatusUncertainError,
   ManualExecutionCommitStatusUncertainError,
+  PlaybookDefinitionCommitStatusUncertainError,
+  TradeReviewCommitStatusUncertainError,
 } from "./journal-application";
 import type { PreparedDailyJournalEntry } from "./prepare-daily-journal";
 import { prepareDailyJournalEntry } from "./prepare-daily-journal";
@@ -23,6 +31,10 @@ import {
   type PreparedManualExecution,
   prepareManualExecution,
 } from "./prepare-manual-execution";
+import {
+  preparePlaybookDefinition,
+  type PreparedPlaybookDefinitionCommand,
+} from "./prepare-playbook-definition";
 import {
   prepareTradeReview,
   tradeReviewBatchRevision,
@@ -84,6 +96,208 @@ function reviewInput(
     ...overrides,
   };
 }
+
+function playbookDefinitionRecord(
+  command: PreparedPlaybookDefinitionCommand,
+  overrides: Partial<JournalPlaybookDefinitionRecord> = {},
+): JournalPlaybookDefinitionRecord {
+  return Object.freeze({
+    id: command.playbookId,
+    versionId: command.versionId,
+    version: 1,
+    revision: command.revision,
+    name: command.name,
+    state: command.state,
+    rules: Object.freeze(command.rules.map(({ text }) => text)),
+    recordedAtUs: "1000000",
+    ...overrides,
+  });
+}
+
+class PlaybookFacadeStore extends SessionJournalStore {
+  commitCalls = 0;
+  libraryLoads = 0;
+  commands: PreparedPlaybookDefinitionCommand[] = [];
+  library: readonly JournalPlaybookDefinitionRecord[] = Object.freeze([]);
+
+  async loadPlaybookLibrary(): Promise<readonly JournalPlaybookDefinitionRecord[]> {
+    this.libraryLoads += 1;
+    return this.library;
+  }
+
+  async commitPlaybookDefinition(
+    command: PreparedPlaybookDefinitionCommand,
+  ): Promise<PlaybookDefinitionCommitResult> {
+    this.commitCalls += 1;
+    this.commands.push(command);
+    const existing = this.library.find(({ id }) => id === command.playbookId);
+    if (
+      existing?.versionId === command.versionId
+      && existing.revision === command.revision
+    ) {
+      return Object.freeze({
+        outcome: "duplicate",
+        definition: existing,
+        library: this.library,
+      });
+    }
+    const definition = playbookDefinitionRecord(command);
+    this.library = Object.freeze([definition]);
+    return Object.freeze({
+      outcome: "committed",
+      definition,
+      library: this.library,
+    });
+  }
+}
+
+describe("JournalApplication playbook definition workflow", () => {
+  it("delegates secure command preparation only in the local journal", async () => {
+    const store = new PlaybookFacadeStore();
+    const application = new JournalApplication(store, "browser-session");
+    const input = {
+      submissionId: "a".repeat(64),
+      action: "create" as const,
+      playbookId: null,
+      expectedPreviousVersionId: null,
+      name: "  Opening   Range Breakout ",
+      rules: [" Wait for confirmation "],
+    };
+    try {
+      expect(application.preparePlaybookDefinition(input))
+        .toEqual(preparePlaybookDefinition(input));
+      expect(application.createPlaybookDefinitionSubmissionId())
+        .toMatch(/^[a-f0-9]{64}$/);
+      expect(await application.loadPlaybookLibrary()).toEqual([]);
+      expect(store.libraryLoads).toBe(1);
+
+      await application.exploreDemo();
+      expect(() => application.preparePlaybookDefinition(input)).toThrow(/read-only/i);
+      expect(() => application.createPlaybookDefinitionSubmissionId()).toThrow(/read-only/i);
+      expect(await application.loadPlaybookLibrary()).toEqual([]);
+      expect(store.libraryLoads).toBe(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("passes committed and duplicate results through the facade", async () => {
+    const store = new PlaybookFacadeStore();
+    const application = new JournalApplication(store, "browser-session");
+    const command = application.preparePlaybookDefinition({
+      submissionId: "b".repeat(64),
+      action: "create",
+      playbookId: null,
+      expectedPreviousVersionId: null,
+      name: "Momentum",
+      rules: ["Respect the stop"],
+    });
+    try {
+      const committed = await application.commitPlaybookDefinition(command);
+      expect(committed).toMatchObject({
+        outcome: "committed",
+        definition: {
+          id: command.playbookId,
+          versionId: command.versionId,
+          revision: command.revision,
+          name: "Momentum",
+          rules: ["Respect the stop"],
+        },
+      });
+
+      const duplicate = await application.commitPlaybookDefinition(command);
+      expect(duplicate).toEqual({
+        outcome: "duplicate",
+        definition: committed.definition,
+        library: committed.library,
+      });
+      expect(store.commitCalls).toBe(2);
+      expect(store.commands).toEqual([command, command]);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("reconciles a lost commit response only from the exact version and revision", async () => {
+    class LostPlaybookResponseStore extends PlaybookFacadeStore {
+      async commitPlaybookDefinition(
+        command: PreparedPlaybookDefinitionCommand,
+      ): Promise<PlaybookDefinitionCommitResult> {
+        this.commitCalls += 1;
+        this.commands.push(command);
+        if (this.library.length === 0) {
+          this.library = Object.freeze([playbookDefinitionRecord(command)]);
+        }
+        throw new Error("Native bridge response was lost.");
+      }
+    }
+
+    const store = new LostPlaybookResponseStore();
+    const application = new JournalApplication(store, "browser-session");
+    const command = application.preparePlaybookDefinition({
+      submissionId: "c".repeat(64),
+      action: "create",
+      playbookId: null,
+      expectedPreviousVersionId: null,
+      name: "Reversal",
+      rules: ["Wait for exhaustion"],
+    });
+    try {
+      const recovered = await application.commitPlaybookDefinitionSafely(command);
+      expect(recovered).toEqual({
+        outcome: "duplicate",
+        definition: store.library[0],
+        library: store.library,
+      });
+      expect(recovered.definition).toMatchObject({
+        id: command.playbookId,
+        versionId: command.versionId,
+        revision: command.revision,
+      });
+      expect(store.commitCalls).toBe(2);
+      expect(store.libraryLoads).toBe(1);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it.each(["version", "revision"] as const)(
+    "keeps the result uncertain when the current %s does not match",
+    async (mismatch) => {
+      class UncertainPlaybookStore extends PlaybookFacadeStore {
+        async commitPlaybookDefinition(
+          command: PreparedPlaybookDefinitionCommand,
+        ): Promise<PlaybookDefinitionCommitResult> {
+          this.commitCalls += 1;
+          this.commands.push(command);
+          throw new Error("Native bridge is unavailable.");
+        }
+      }
+
+      const store = new UncertainPlaybookStore();
+      const application = new JournalApplication(store, "browser-session");
+      const command = application.preparePlaybookDefinition({
+        submissionId: "d".repeat(64),
+        action: "create",
+        playbookId: null,
+        expectedPreviousVersionId: null,
+        name: "Trend continuation",
+        rules: [],
+      });
+      store.library = Object.freeze([playbookDefinitionRecord(command, mismatch === "version"
+        ? { versionId: "f".repeat(64) }
+        : { revision: "e".repeat(64) })]);
+      try {
+        await expect(application.commitPlaybookDefinitionSafely(command))
+          .rejects.toBeInstanceOf(PlaybookDefinitionCommitStatusUncertainError);
+        expect(store.commitCalls).toBe(2);
+        expect(store.libraryLoads).toBe(1);
+      } finally {
+        await application.close();
+      }
+    },
+  );
+});
 
 describe("JournalApplication manual recovery", () => {
   it("reads a committed execution before acknowledging a lost save response", async () => {
@@ -229,6 +443,90 @@ describe("JournalApplication trade review workflow", () => {
     }
   });
 
+  it("passes through one stale single-review save and exposes only the competing fresh head", async () => {
+    class ConcurrentSingleReviewStore extends SessionJournalStore {
+      commitCalls = 0;
+      private injectConcurrentHead = true;
+
+      override async commitTradeReviews(
+        command: PreparedTradeReviewBatch,
+      ): Promise<TradeReviewCommitResult> {
+        this.commitCalls += 1;
+        if (!this.injectConcurrentHead) return super.commitTradeReviews(command);
+        this.injectConcurrentHead = false;
+        const target = command.reviews[0];
+        if (target === undefined) throw new Error("Expected one target review.");
+        const competing = prepareTradeReview(reviewInput(
+          "8".repeat(64),
+          target.tradeSubjectId,
+          {
+            expectedPreviousReviewId: target.expectedPreviousReviewId,
+            state: "draft",
+            note: "The competing immutable head.",
+            setup: "Competing setup",
+            tags: ["Competing"],
+          },
+        ));
+        await super.commitTradeReviews({
+          batchId: "competing-single-review",
+          revision: tradeReviewBatchRevision(
+            "competing-single-review",
+            [competing],
+          ),
+          reviews: [competing],
+        });
+        return super.commitTradeReviews(command);
+      }
+    }
+
+    const store = new ConcurrentSingleReviewStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const tradeSubjectId = await openTrade(store, "META", "7", 15);
+      const local = application.prepareReview(reviewInput(
+        "9".repeat(64),
+        tradeSubjectId,
+        { note: "This stale review must not commit." },
+      ));
+      const conflict = await application.commitReviewsSafely(
+        application.prepareReviewBatch([local], "stale-single-review"),
+      ).then(
+        () => { throw new Error("Expected the stale review to fail."); },
+        (error: unknown) => error,
+      );
+
+      expect(conflict).toBeInstanceOf(JournalTradeReviewError);
+      expect((conflict as JournalTradeReviewError).conflict.code).toBe("review_changed");
+      expect(store.commitCalls).toBe(1);
+      const ledger = await store.load();
+      expect(ledger.tradeReviews).toEqual([
+        expect.objectContaining({
+          tradeSubjectId,
+          version: 1,
+          state: "draft",
+          note: "The competing immutable head.",
+          setup: "Competing setup",
+          tags: ["Competing"],
+        }),
+      ]);
+      const competing = ledger.tradeReviews[0];
+      if (competing === undefined) throw new Error("Expected the competing review head.");
+      const fresh = await application.loadWorkspace();
+      expect(fresh.provenance).toBe("local");
+      expect(fresh.trades.find((trade) => trade.tradeSubjectId === tradeSubjectId))
+        .toMatchObject({
+          reviewId: competing.id,
+          reviewVersion: 1,
+          reviewStatus: "draft",
+          note: "The competing immutable head.",
+          setup: "Competing setup",
+          tags: ["Competing"],
+        });
+    } finally {
+      await application.close();
+    }
+  });
+
   it("reconciles current immutable heads after every commit response is lost", async () => {
     class LostReviewResponseStore extends SessionJournalStore {
       override async commitTradeReviews(
@@ -255,6 +553,235 @@ describe("JournalApplication trade review workflow", () => {
       expect(recovered.reviewIds).toEqual([recovered.ledger.tradeReviews[0]?.id]);
       expect(recovered.ledger.tradeReviews).toHaveLength(1);
       expect(recovered.ledger.tradeReviews[0]?.revision).toBe(review.revision);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it.each([
+    "submission_changed",
+    "review_changed",
+    "trade_changed",
+  ] as const)(
+    "keeps a %s response uncertain after an earlier commit response was unknown",
+    async (code) => {
+      class AmbiguousThenDomainStore extends SessionJournalStore {
+        commitCalls = 0;
+
+        override async commitTradeReviews(
+          _command: PreparedTradeReviewBatch,
+        ): Promise<TradeReviewCommitResult> {
+          this.commitCalls += 1;
+          if (this.commitCalls === 1) {
+            throw new Error("Native bridge response was lost.");
+          }
+          throw new JournalTradeReviewError({
+            code,
+            message: "Adapter state changed before exact receipt proof.",
+          });
+        }
+      }
+
+      const store = new AmbiguousThenDomainStore();
+      const application = new JournalApplication(store, "browser-session");
+      try {
+        const tradeSubjectId = await openTrade(store, "IBM", "a", 11);
+        const review = application.prepareReview(reviewInput(
+          "b".repeat(64),
+          tradeSubjectId,
+        ));
+        await expect(application.commitReviewsSafely(
+          application.prepareReviewBatch([review], "ambiguous-domain"),
+        )).rejects.toBeInstanceOf(TradeReviewCommitStatusUncertainError);
+        expect(store.commitCalls).toBe(2);
+        expect((await store.load()).tradeReviews).toEqual([]);
+      } finally {
+        await application.close();
+      }
+    },
+  );
+
+  it("keeps a later domain response uncertain when the first rejection reason is undefined", async () => {
+    class UndefinedThenDomainStore extends SessionJournalStore {
+      commitCalls = 0;
+
+      override async commitTradeReviews(
+        _command: PreparedTradeReviewBatch,
+      ): Promise<TradeReviewCommitResult> {
+        this.commitCalls += 1;
+        if (this.commitCalls === 1) throw undefined;
+        throw new JournalTradeReviewError({
+          code: "review_changed",
+          message: "A later domain response is not prior-attempt proof.",
+        });
+      }
+    }
+
+    const store = new UndefinedThenDomainStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const tradeSubjectId = await openTrade(store, "SAP", "6", 11);
+      const review = application.prepareReview(reviewInput(
+        "7".repeat(64),
+        tradeSubjectId,
+      ));
+      await expect(application.commitReviewsSafely(
+        application.prepareReviewBatch([review], "undefined-then-domain"),
+      )).rejects.toBeInstanceOf(TradeReviewCommitStatusUncertainError);
+      expect(store.commitCalls).toBe(2);
+      expect((await store.load()).tradeReviews).toEqual([]);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("recovers an exact committed review batch by receipt after newer heads advance", async () => {
+    class ReceiptRecoveryReviewStore extends SessionJournalStore {
+      commitCalls = 0;
+      blockLoads = false;
+
+      override async load(): ReturnType<SessionJournalStore["load"]> {
+        if (this.blockLoads) throw new Error("Native read response is unavailable.");
+        return super.load();
+      }
+
+      seed(command: PreparedTradeReviewBatch): Promise<TradeReviewCommitResult> {
+        return super.commitTradeReviews(command);
+      }
+
+      override async commitTradeReviews(
+        command: PreparedTradeReviewBatch,
+      ): Promise<TradeReviewCommitResult> {
+        this.commitCalls += 1;
+        return super.commitTradeReviews(command);
+      }
+    }
+
+    const store = new ReceiptRecoveryReviewStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const firstSubject = await openTrade(store, "ORCL", "c", 12);
+      const secondSubject = await openTrade(store, "CSCO", "d", 13);
+      const first = application.prepareReview(reviewInput(
+        "e".repeat(64),
+        firstSubject,
+      ));
+      const second = application.prepareReview(reviewInput(
+        "f".repeat(64),
+        secondSubject,
+        { note: "Protected the second setup." },
+      ));
+      const exactBatch = application.prepareReviewBatch(
+        [second, first],
+        "historical-exact-batch",
+      );
+      expect(Object.isFrozen(exactBatch)).toBe(true);
+      expect(Object.isFrozen(exactBatch.reviews)).toBe(true);
+
+      store.blockLoads = true;
+      await expect(application.commitReviewsSafely(exactBatch))
+        .rejects.toBeInstanceOf(TradeReviewCommitStatusUncertainError);
+      expect(store.commitCalls).toBe(2);
+
+      store.blockLoads = false;
+      const committed = await store.load();
+      const originalBySubject = new Map(
+        committed.tradeReviews.map((review) => [review.tradeSubjectId, review] as const),
+      );
+      const laterFirst = prepareTradeReview(reviewInput(
+        "1".repeat(64),
+        firstSubject,
+        {
+          expectedPreviousReviewId: originalBySubject.get(firstSubject)?.id ?? null,
+          note: "A later first-subject review.",
+        },
+      ));
+      const laterSecond = prepareTradeReview(reviewInput(
+        "2".repeat(64),
+        secondSubject,
+        {
+          expectedPreviousReviewId: originalBySubject.get(secondSubject)?.id ?? null,
+          note: "A later second-subject review.",
+        },
+      ));
+      await store.seed({
+        batchId: "later-heads",
+        revision: tradeReviewBatchRevision("later-heads", [laterFirst, laterSecond]),
+        reviews: [laterFirst, laterSecond],
+      });
+
+      const recovered = await application.commitReviewsSafely(exactBatch);
+      expect(recovered).toMatchObject({ outcome: "duplicate" });
+      expect(recovered.reviewIds).toEqual([
+        originalBySubject.get(secondSubject)?.id,
+        originalBySubject.get(firstSubject)?.id,
+      ]);
+      expect(recovered.ledger.tradeReviews).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          tradeSubjectId: firstSubject,
+          version: 2,
+          revision: laterFirst.revision,
+        }),
+        expect.objectContaining({
+          tradeSubjectId: secondSubject,
+          version: 2,
+          revision: laterSecond.revision,
+        }),
+      ]));
+      expect(store.commitCalls).toBe(3);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("does not prove identical review content saved under a different submission", async () => {
+    class SameContentDifferentReviewSubmissionStore extends SessionJournalStore {
+      commitCalls = 0;
+
+      seed(command: PreparedTradeReviewBatch): Promise<TradeReviewCommitResult> {
+        return super.commitTradeReviews(command);
+      }
+
+      override async commitTradeReviews(
+        _command: PreparedTradeReviewBatch,
+      ): Promise<TradeReviewCommitResult> {
+        this.commitCalls += 1;
+        throw new Error("Native bridge is unavailable.");
+      }
+    }
+
+    const store = new SameContentDifferentReviewSubmissionStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      const tradeSubjectId = await openTrade(store, "INTC", "3", 14);
+      const exact = application.prepareReview(reviewInput(
+        "4".repeat(64),
+        tradeSubjectId,
+      ));
+      const differentSubmission = application.prepareReview(reviewInput(
+        "5".repeat(64),
+        tradeSubjectId,
+      ));
+      expect(differentSubmission.revision).not.toBe(exact.revision);
+      await store.seed({
+        batchId: "different-submission",
+        revision: tradeReviewBatchRevision(
+          "different-submission",
+          [differentSubmission],
+        ),
+        reviews: [differentSubmission],
+      });
+
+      await expect(application.commitReviewsSafely(
+        application.prepareReviewBatch([exact], "exact-missing-submission"),
+      )).rejects.toBeInstanceOf(TradeReviewCommitStatusUncertainError);
+      expect(store.commitCalls).toBe(2);
+      expect((await store.load()).tradeReviews).toEqual([
+        expect.objectContaining({
+          revision: differentSubmission.revision,
+          note: exact.note,
+        }),
+      ]);
     } finally {
       await application.close();
     }
@@ -412,6 +939,59 @@ describe("JournalApplication daily-journal recovery", () => {
     });
   }
 
+  it("passes through one deterministic stale-head failure and exposes only the competing head", async () => {
+    class ConcurrentDailyStore extends SessionJournalStore {
+      commitCalls = 0;
+      private injectConcurrentHead = true;
+
+      override async commitDailyJournalEntry(
+        command: PreparedDailyJournalEntry,
+      ): Promise<DailyJournalCommitResult> {
+        this.commitCalls += 1;
+        if (!this.injectConcurrentHead) return super.commitDailyJournalEntry(command);
+        this.injectConcurrentHead = false;
+        const competing = prepareDailyJournalEntry({
+          submissionId: "8".repeat(64),
+          isoDate: command.isoDate,
+          expectedPreviousEntryId: command.expectedPreviousEntryId,
+          state: "draft",
+          title: "Saved on another screen",
+          note: "The newer immutable daily reflection.",
+          emotion: "Calm",
+          processScorePct: 80,
+          tags: ["Concurrent"],
+        });
+        await super.commitDailyJournalEntry(competing);
+        return super.commitDailyJournalEntry(command);
+      }
+    }
+
+    const store = new ConcurrentDailyStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      await openTrade(store, "AAPL", "7", 11);
+      const conflict = await application.commitDailyJournalSafely(preparedDaily()).then(
+        () => { throw new Error("Expected the stale daily reflection to fail."); },
+        (error: unknown) => error,
+      );
+
+      expect(conflict).toBeInstanceOf(JournalDailyEntryError);
+      expect((conflict as JournalDailyEntryError).conflict.code).toBe("entry_changed");
+      expect(store.commitCalls).toBe(1);
+      const fresh = await application.loadWorkspace();
+      expect(fresh.dailyJournal).toEqual([
+        expect.objectContaining({
+          isoDate: "2026-07-13",
+          version: 1,
+          title: "Saved on another screen",
+          note: "The newer immutable daily reflection.",
+        }),
+      ]);
+    } finally {
+      await application.close();
+    }
+  });
+
   it("reconciles a committed daily reflection after both bridge responses are lost", async () => {
     class LostDailyResponseStore extends SessionJournalStore {
       commitCalls = 0;
@@ -438,6 +1018,120 @@ describe("JournalApplication daily-journal recovery", () => {
       expect(store.commitCalls).toBe(2);
       expect(result.ledger.dailyEntries).toEqual([
         expect.objectContaining({ revision: command.revision, version: 1 }),
+      ]);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("recovers the exact committed submission by receipt after a newer head advances", async () => {
+    class ReceiptRecoveryDailyStore extends SessionJournalStore {
+      commitCalls = 0;
+      blockLoads = false;
+
+      override async load(): ReturnType<SessionJournalStore["load"]> {
+        if (this.blockLoads) throw new Error("Native read response is unavailable.");
+        return super.load();
+      }
+
+      override async commitDailyJournalEntry(
+        command: PreparedDailyJournalEntry,
+      ): Promise<DailyJournalCommitResult> {
+        this.commitCalls += 1;
+        return super.commitDailyJournalEntry(command);
+      }
+    }
+
+    const store = new ReceiptRecoveryDailyStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      await openTrade(store, "AAPL", "8", 10);
+      const exactCommand = preparedDaily();
+      expect(Object.isFrozen(exactCommand)).toBe(true);
+      expect(Object.isFrozen(exactCommand.tags)).toBe(true);
+
+      store.blockLoads = true;
+      await expect(application.commitDailyJournalSafely(exactCommand))
+        .rejects.toBeInstanceOf(DailyJournalCommitStatusUncertainError);
+      expect(store.commitCalls).toBe(2);
+
+      store.blockLoads = false;
+      const committedHead = (await store.load()).dailyEntries[0];
+      if (committedHead === undefined) throw new Error("Expected the uncertain save to have committed.");
+      const competing = prepareDailyJournalEntry({
+        submissionId: "8".repeat(64),
+        isoDate: exactCommand.isoDate,
+        expectedPreviousEntryId: committedHead.id,
+        state: "draft",
+        title: "Saved after the lost response",
+        note: "A later writer advanced the current head.",
+        emotion: "Calm",
+        processScorePct: 80,
+        tags: ["Later"],
+      });
+      await store.commitDailyJournalEntry(competing);
+
+      const recovered = await application.commitDailyJournalSafely(exactCommand);
+      expect(recovered).toMatchObject({
+        outcome: "duplicate",
+        entryVersionId: committedHead.id,
+      });
+      expect(recovered.ledger.dailyEntries).toEqual([
+        expect.objectContaining({
+          version: 2,
+          revision: competing.revision,
+          title: "Saved after the lost response",
+        }),
+      ]);
+      expect(store.commitCalls).toBe(4);
+    } finally {
+      await application.close();
+    }
+  });
+
+  it("does not reconcile identical authored content from a different submission", async () => {
+    class SameContentDifferentSubmissionStore extends SessionJournalStore {
+      commitCalls = 0;
+
+      seed(command: PreparedDailyJournalEntry): Promise<DailyJournalCommitResult> {
+        return super.commitDailyJournalEntry(command);
+      }
+
+      override async commitDailyJournalEntry(
+        _command: PreparedDailyJournalEntry,
+      ): Promise<DailyJournalCommitResult> {
+        this.commitCalls += 1;
+        throw new Error("Native bridge is unavailable.");
+      }
+    }
+
+    const store = new SameContentDifferentSubmissionStore();
+    const application = new JournalApplication(store, "browser-session");
+    try {
+      await openTrade(store, "AAPL", "8", 10);
+      const exactCommand = preparedDaily();
+      const differentSubmission = prepareDailyJournalEntry({
+        submissionId: "7".repeat(64),
+        isoDate: exactCommand.isoDate,
+        expectedPreviousEntryId: exactCommand.expectedPreviousEntryId,
+        state: exactCommand.state,
+        title: exactCommand.title,
+        note: exactCommand.note,
+        emotion: exactCommand.emotion,
+        processScorePct: exactCommand.processScorePct,
+        tags: exactCommand.tags,
+      });
+      expect(differentSubmission.revision).not.toBe(exactCommand.revision);
+      await store.seed(differentSubmission);
+
+      await expect(application.commitDailyJournalSafely(exactCommand))
+        .rejects.toBeInstanceOf(DailyJournalCommitStatusUncertainError);
+      expect(store.commitCalls).toBe(2);
+      expect((await store.load()).dailyEntries).toEqual([
+        expect.objectContaining({
+          revision: differentSubmission.revision,
+          note: exactCommand.note,
+        }),
       ]);
     } finally {
       await application.close();
