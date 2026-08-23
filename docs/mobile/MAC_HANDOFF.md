@@ -896,7 +896,18 @@ and an App Store disclosure.
   five groups, each evidence action adds at most 25 contributors, live status
   stays exact, focus moves to the first newly revealed group, controls remain
   44 points, and 200% text reflows at 320 CSS pixels without clipping.
-- After native export → empty-container restore, verify all ten governed
+- In Reports, verify Symbol Breakdown shows
+  `symbol-performance-report-v1` and checksum
+  `171cebb9fcb6de1352eca186309928c0a617eeb1c0d79409f9e213a3ffcf7d1d`,
+  an 8-of-8 cohort, and stable code-unit-ordered
+  AAPL/AMD/META/MSFT/NVDA/QQQ/SPY/TSLA groups with exact cash expectancy of
+  +180/+90/+140/-100/+220/-50/-100/-70 USD.
+- Reveal all Symbol Breakdown groups with VoiceOver and reconcile one disjoint
+  contributor per group, account/asset-class context, exact cash/R evidence,
+  44-point summaries, exclusion/rounding/whole-workspace copy, and
+  non-ranking/non-advisory disclosure. Confirm each group action adds at most
+  five groups and each evidence action adds at most 25 contributors.
+- After native export → empty-container restore, verify all eleven governed
   reports, their checksums, cohorts, exclusions, group/evidence order, exact
   values, and contributor identities equal the source. For Review Session
   Coverage, also prove exact equality of all session dates, classifications,
@@ -1233,7 +1244,8 @@ PASS, FAIL, NOT RUN, or BLOCKED; a blank row is not a pass.
   reflected in privacy/help copy.
 - Manual entry, versioned reviews, governed Review Session Coverage, Account
   Review Coverage, Direction Mix, Symbol Breakdown, Opening Weekday Mix, Plan
-  Check, Mistake Patterns, Emotion Patterns, Tag Patterns, and Setup Breakdown,
+  Check, Mistake Patterns, Emotion Patterns, Tag Patterns, Setup Breakdown, and the governed
+  symbol performance report (`symbol-performance-report-v1`),
   export generation, and Slice C-B local restore
   still need the persistence, response-loss, migration, accessibility, and
   lifecycle checks

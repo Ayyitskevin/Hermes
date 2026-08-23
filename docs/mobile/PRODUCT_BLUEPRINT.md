@@ -337,7 +337,7 @@ attachments, and report digests in airplane mode.
 
 ### Slice D — insight and mobile depth
 
-Thirty-eight bounded Slice D increments are implemented in the current workspace.
+Thirty-nine bounded Slice D increments are implemented in the current workspace.
 The first is an offline plan-adherence report over the current projection and
 current saved review heads. A completed closed trade with exact realized P&L is
 classified as
@@ -1386,6 +1386,21 @@ or enable restore approval, and a successful commit focuses stable rendered
 content. Native Files, adapter latency, lifecycle, and device accessibility
 remain separate gates.
 
+The thirty-ninth increment is governed Symbol Breakdown v1. Definition
+`symbol-performance-report-v1` is pinned by checksum
+`171cebb9fcb6de1352eca186309928c0a617eeb1c0d79409f9e213a3ffcf7d1d`.
+It excludes open or partial trades before trades without exact realized P&L,
+then conserves every remaining closed trade into exactly one
+execution-derived symbol label across the whole workspace. Cash totals remain
+canonical decimal strings; cash expectancy and strict replay-compatible R use
+12-decimal half-away division; zero is not a win. Symbol groups use stable
+code-unit order rather than outcome rank. At most five groups render per action
+and 25 contributors per group per evidence action; evidence uses traded date
+descending then stable trade-subject ID and exposes account plus asset class.
+The Trade Browser does not rescope this v1 report. It is derived-only, changes no
+schema/store/archive shape, and recomputes identically from existing export
+inputs after matching-runtime restore.
+
 Still open in Slice D:
 
 - Drawdown, time-of-day, financial/performance comparison, and remaining report
@@ -1535,7 +1550,7 @@ sync, dependency audit, native/lock drift check, and whitespace check.
 
 Slice C-B pairs the export manifest with current-schema, matching-runtime,
 empty-journal-only restore and idempotent exact-retry reconciliation. The
-thirty-eight Slice D increments add Plan Check, governed Setup Breakdown,
+thirty-nine Slice D increments add Plan Check, governed Setup Breakdown,
 allocation-day calendar evidence, Durable Daily Journal v1, Trade Browser Scope
 v1, Structured Trades Facets v1, Dynamic Review Facets v1, Reports Navigator
 v1, Report Trade Continuation v1, Mistake Patterns v1, Compact Trades Filters
@@ -1549,7 +1564,8 @@ Rhythm v1, Guided Account Overview v1, Manual Capture Review Continuation v1,
 Generic CSV Receipt Review Continuation v1, Daily Reflection Rhythm Continuation
 v1, Exact Playbook Scope v1, Exact Playbook Draft Scope v1, Symbol Breakdown v1,
 Quick Review Continuation v1, Dashboard Import Continuation v1, Review-Clear
-Plan Check Continuation v1, and Account Review Coverage v1. Thirty-two
+Plan Check Continuation v1, Account Review Coverage v1, and the governed
+symbol performance report (`symbol-performance-report-v1`). Thirty-three
 presentation/projection/navigation/reporting increments remain derived-only.
 Durable Daily Journal owns checksum-pinned schema-v4 daily writes; Report Trade
 Continuation, Dashboard Recent Trade Continuation, and Quick Review Continuation
@@ -1560,7 +1576,7 @@ are the six write-capable exceptions; Exact Playbook Scope and Draft Scope are
 session-only and derived-only.
 
 Local Playbook Library V1 is a separate Core product increment outside those
-historical Slice D counters; it does not change the preserved 38/32/6 tally.
+historical Slice D counters; it does not change the preserved 39/33/6 tally.
 Checksum-pinned schema v5 adds exactly five durable tables for stable IDs,
 immutable create/edit/archive/restore versions, ordered rules, deterministic
 heads, and exact review-definition snapshots. The v5 checksum is

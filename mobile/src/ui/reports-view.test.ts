@@ -365,7 +365,7 @@ describe("reports presentation", () => {
     )).toThrow("The report navigation target unknown-report is unsupported.");
   });
 
-  it("renders all ten versioned reports with the existing headline context", () => {
+  it("renders all eleven versioned reports with the existing headline context", () => {
     const html = reportsView(DEMO_WORKSPACE);
 
     expect(html).toContain("data-review-session-coverage");
@@ -464,6 +464,12 @@ describe("reports presentation", () => {
     expect(html).toContain("8 unique trades of 8 trades");
     expect(html).toContain("16 saved tag assignments");
     expect(html).toContain("Showing 5 of 12 tag groups");
+    expect(html).toContain('data-symbol-performance');
+    expect(html).toContain('<h2 id="symbol-performance-title">Symbol breakdown</h2>');
+    expect(html).toContain("symbol-performance-report-v1");
+    expect(html).toContain("171cebb9fcb6de1352eca186309928c0a617eeb1c0d79409f9e213a3ffcf7d1d");
+    expect(html).toContain("stable symbol code-unit order");
+    expect(html).toContain("across the whole workspace");
     expect(html).toContain("JOURNAL CURVE");
     expect(html.match(/data-review-trade=/g)).toHaveLength(60);
     expect(html).toContain(
@@ -519,6 +525,10 @@ describe("reports presentation", () => {
       "demo-subject-tsla",
       "demo-subject-aapl",
     ]);
+    for (const symbol of ["AAPL", "AMD", "META", "MSFT", "NVDA"]) {
+      const trade = demoTrade(symbol);
+      expect(html).toContain(`data-symbol-performance-trade="${trade.tradeSubjectId}"`);
+    }
   });
 
   it("renders ready observational dashboard and report copy with exact values", () => {
@@ -684,6 +694,7 @@ describe("reports presentation", () => {
         if (selector === "[data-emotion-patterns]") return null;
         if (selector === "[data-tag-patterns]") return null;
         if (selector === "[data-setup-performance]") return null;
+        if (selector === "[data-symbol-performance]") return null;
         expect(selector).toBe("[data-plan-check]");
         return planCheck;
       },

@@ -578,6 +578,11 @@ submission-ready product:
   setup-name code-unit order rather than performance rank, and progressively
   renders pages of five setup groups and 25 contributors per group without
   claiming causation, prediction, or advice.
+- A checksum-pinned offline Symbol Breakdown over all closed trades with exact
+  realized P&L. It groups the whole workspace by exact execution-derived symbol,
+  preserves exact cash and strict replay-compatible R coverage, exposes account
+  and asset-class evidence, and uses stable code-unit order plus bounded
+  drill-down without ranking symbols or predicting outcomes.
 - Mistake Patterns v1 is a checksum-pinned, count-only projection over exact
   mistake labels on current completed review heads. Open and closed trades are
   equally eligible; pending/draft reviews and completed reviews without an

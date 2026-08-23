@@ -33,6 +33,7 @@ import { buildPlanAdherenceReport } from "../core/plan-adherence-report";
 import { buildReviewSessionCoverageReport } from "../core/review-session-coverage-report";
 import { buildSetupPerformanceReport } from "../core/setup-performance-report";
 import { buildSymbolBreakdownReport } from "../core/symbol-breakdown-report";
+import { buildSymbolPerformanceReport } from "../core/symbol-performance-report";
 import { buildTagPatternsReport } from "../core/tag-patterns-report";
 import {
   sessionJournalLedgerFromPayload,
@@ -321,6 +322,7 @@ describe("browser session user-data restore", () => {
       const beforePlan = buildPlanAdherenceReport(beforeSnapshot);
       const beforeReviewSessions = buildReviewSessionCoverageReport(beforeSnapshot);
       const beforeSetup = buildSetupPerformanceReport(beforeSnapshot);
+      const beforeSymbol = buildSymbolPerformanceReport(beforeSnapshot);
       const beforeSymbols = buildSymbolBreakdownReport(beforeSnapshot);
       const beforeTags = buildTagPatternsReport(beforeSnapshot);
       const prepared = await destination.prepareUserDataRestore(source.contents);
@@ -334,6 +336,7 @@ describe("browser session user-data restore", () => {
       const afterPlan = buildPlanAdherenceReport(afterSnapshot);
       const afterReviewSessions = buildReviewSessionCoverageReport(afterSnapshot);
       const afterSetup = buildSetupPerformanceReport(afterSnapshot);
+      const afterSymbol = buildSymbolPerformanceReport(afterSnapshot);
       const afterSymbols = buildSymbolBreakdownReport(afterSnapshot);
       const afterTags = buildTagPatternsReport(afterSnapshot);
       expect(afterSnapshot.calendar).toEqual(beforeSnapshot.calendar);
@@ -345,6 +348,7 @@ describe("browser session user-data restore", () => {
       expect(afterPlan).toEqual(beforePlan);
       expect(afterReviewSessions).toEqual(beforeReviewSessions);
       expect(afterSetup).toEqual(beforeSetup);
+      expect(afterSymbol).toEqual(beforeSymbol);
       expect(afterSymbols).toEqual(beforeSymbols);
       expect(afterMistakes).toEqual(beforeMistakes);
       expect(afterOpeningWeekdays).toEqual(beforeOpeningWeekdays);
@@ -475,6 +479,23 @@ describe("browser session user-data restore", () => {
         rTradeCount: 1,
       });
       expect(afterSetup.groups[0]?.evidence[0]).toMatchObject({
+        symbol: "NVDA",
+        resultPnlExact: "15",
+        resultRExact: "1.5",
+      });
+      expect(afterSymbol.metadata.includedTradeCount).toBe(1);
+      expect(afterSymbol.groups).toHaveLength(1);
+      expect(afterSymbol.groups[0]).toMatchObject({
+        symbol: "NVDA",
+        tradeCount: 1,
+        winCount: 1,
+        netPnlExact: "15",
+        cashExpectancyExact: "15",
+        averageRExact: "1.5",
+        rTradeCount: 1,
+      });
+      expect(afterSymbol.groups[0]?.evidence[0]).toMatchObject({
+        accountLabel: "Primary brokerage",
         symbol: "NVDA",
         resultPnlExact: "15",
         resultRExact: "1.5",

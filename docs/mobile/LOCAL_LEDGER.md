@@ -1,12 +1,12 @@
 # Hermes Journal local ledger contract
 
-Status: implemented execution + versioned trade/day review + schema-v5 Local Playbook Library + receipt/rhythm projections + ten governed derived reports + trade-browser scope/facets + local restore + journal integrity suite (unsupported-instrument fail-closed, golden fixtures, projection invariants, active-head void/rollback report exclusion, open/partial realized consistency) · 2026-07-25
+Status: implemented execution + versioned trade/day review + schema-v5 Local Playbook Library + receipt/rhythm projections + eleven governed derived reports + trade-browser scope/facets + local restore + journal integrity suite (unsupported-instrument fail-closed, golden fixtures, projection invariants, active-head void/rollback report exclusion, open/partial realized consistency) · 2026-07-25
 
-The current workspace contains 38 bounded Slice D increments: 32 derived-only
+The current workspace contains 39 bounded Slice D increments: 33 derived-only
 presentation/projection increments and six write-capable exceptions.
-Reports exposes 12 semantic targets and ten governed reports.
+Reports exposes 12 semantic targets and eleven governed reports.
 Local Playbook Library V1 is a separate Core product increment outside those
-historical counters; the preserved 38/32/6 tally is not reclassified.
+historical counters; the preserved 39/33/6 tally is not reclassified.
 
 
 This document describes the source-of-truth boundary for the iOS journal. The
@@ -1323,6 +1323,30 @@ search and filters resets only those visibility controls and retains account/
 date/day scope; Clear all resets scope and visibility together. Neither action
 mutates ledger state.
 
+## Derived symbol-performance report
+
+Symbol Breakdown v1 adds no stored report facts or second source of truth. It
+consumes the current deterministic trade projection and includes each closed
+trade with exact realized P&L in exactly one group keyed by its exact symbol
+label. Open or partial trades and trades without exact realized P&L are
+reconciled as separate exclusions in that order. The report is always
+whole-workspace; transient Trade Browser account, date, day, and search state
+never changes its cohort or totals.
+
+Definition `symbol-performance-report-v1` is pinned by SHA-256
+`171cebb9fcb6de1352eca186309928c0a617eeb1c0d79409f9e213a3ffcf7d1d`.
+Net P&L sums canonical decimal strings. Cash expectancy divides the exact group
+sum by group count, and average R accepts only replay-matching
+`result-r-v1` evidence; both means round half away from zero at 12 decimal
+places. Zero is not a win. Groups use symbol code-unit order rather than
+performance rank, while evidence uses traded date descending then stable trade
+subject ID. UI pages expose at most five groups and 25 contributors per action,
+including account and asset-class context.
+
+The report changes no schema, migration, store, archive, or existing report
+definition. Current archives already retain every input; matching-runtime
+restore recomputes exact report equality from the restored ledger.
+
 ## Rollback
 
 Receipt rollback requires an explicit user confirmation. For every execution
@@ -1748,6 +1772,11 @@ missing/duplicate rebuilt-heading screen fallback, unchanged recent-trade/
 report/queue behavior, network neutrality, 44-point controls, visible keyboard
 focus, and fully visible generic errors plus no overflow at 320/421px with 200%
 text.
+Symbol Breakdown coverage pins its definition checksum, exclusion conservation,
+exact fractional cash/R math, hostile-R rejection, cross-account grouping,
+stable group/evidence order, escaping, bounded disclosure, whole-workspace
+scope isolation, export/restore equality, offline behavior, focus, and
+320px/200% reflow.
 Exact Playbook Scope native acceptance is NOT RUN. Live SQLCipher-derived
 current assignments, exact completed counts, nine-facet search/scope
 composition, conflict clearing, honest zero state, tamper rollback, VoiceOver,
