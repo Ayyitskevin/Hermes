@@ -494,7 +494,7 @@ observed plugin/device behavior:
   every card shows its account and separates scoped contribution from
   whole-trade P&L. Session state survives internal navigation and valid ledger
   refreshes, then resets on mode switch/reload. Dashboard headline/equity/review
-  and all ten governed reports intentionally remain whole-workspace.
+  and all eleven governed reports intentionally remain whole-workspace.
 - Structured Trades Facets v1 adds fixed exact asset-class, direction,
   position-state, and review-state controls over already-scoped cards. The four
   facets AND with normalized search and never change scope evidence, exact P&L,
@@ -878,6 +878,17 @@ observed plugin/device behavior:
   reflow at 320 and 421 CSS pixels with 200% text. No report-source context,
   route, Trade Browser state, schema, store contract, archive, digest, metric,
   formula, checksum, cohort, or financial definition changed.
+- Governed Symbol Breakdown v1 groups every closed trade with exact realized
+  P&L into one execution-derived exact symbol across the whole workspace.
+  Definition `symbol-performance-report-v1` is pinned by SHA-256
+  `171cebb9fcb6de1352eca186309928c0a617eeb1c0d79409f9e213a3ffcf7d1d`.
+  It reconciles open/partial and missing-realized exclusions, exact cash,
+  positive-win counts, and strict replay-compatible R coverage. Stable symbol
+  code-unit order replaces outcome rank; pages reveal at most five groups and
+  25 contributors per group, with focus and live-status behavior.
+  Account/date/day/search scope never changes the report. Existing archives
+  retain its inputs and a focused browser restore test proves exact
+  current-runtime recomputation without a schema/store/archive change.
 - Real SQL.js schema/repository tests plus browser import/rollback coverage. The
   2026-07-13 Slice B Linux gate passed 248 Vitest tests and 19 Playwright
   journeys.
@@ -996,8 +1007,8 @@ Overview v1, Manual Capture Review Continuation v1, Generic CSV Receipt Review
 Continuation v1, Daily Reflection Rhythm Continuation v1, Exact Playbook Scope
 v1, Exact Playbook Draft Scope v1, Quick Review Continuation v1, Dashboard
 Import Continuation v1, Review-Clear Plan Check Continuation v1,
-matching-runtime local restore, and all ten governed reports are implemented.
-Thirty-eight bounded Slice D increments are implemented in total; thirty-two
+matching-runtime local restore, and all eleven governed reports are implemented.
+Thirty-nine bounded Slice D increments are implemented in total; thirty-three
 remain derived-only. Reports exposes twelve semantic targets.
 Durable Daily Journal, Report Trade Continuation, Dashboard Recent Trade
 Continuation, Quick Review Continuation, Calendar-Day Reflection Continuation,

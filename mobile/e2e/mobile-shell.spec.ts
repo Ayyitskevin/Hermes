@@ -314,14 +314,17 @@ test("same-symbol mixed Stock/ETF rows stay explicit through review and queue co
   await expect(page.getByText("SPY · ETF", { exact: true }).first()).toBeVisible();
   await expect(page.locator(".import-preview-card")).toContainText("Fallback asset class: Stock");
   await page.getByRole("button", { name: "Import 4 executions" }).click();
+  await expect(page.getByRole("heading", { name: "Import history" })).toBeVisible();
 
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
   const recentRows = page.locator(".trade-row").filter({ hasText: "SPY" });
   await expect(recentRows.filter({ hasText: "Stock" })).toHaveCount(1);
   await expect(recentRows.filter({ hasText: "ETF" })).toHaveCount(1);
 
   await page.getByRole("button", { name: "Trades", exact: true }).click();
   const spyCards = page.locator(".trade-card").filter({
-    has: page.getByRole("heading", { name: "SPY", exact: true }),
+    has: page.getByRole("heading", { name: /^SPY ·/u }),
   });
   const stock = spyCards.filter({
     has: page.locator(".status-chip").filter({ hasText: /^Stock$/u }),

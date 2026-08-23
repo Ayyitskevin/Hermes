@@ -143,7 +143,7 @@ test("a narrow local flow preserves the exact applied playbook snapshot after a 
   const appliedVersion = appliedVersionLabel.replace(/^v/u, "");
 
   const queueItem = page.locator("[data-review-queue-trade]").filter({
-    has: page.getByRole("heading", { name: "AAPL", exact: true }),
+    has: page.getByRole("heading", { name: "AAPL · Stock", exact: true }),
   });
   await queueItem.getByRole("button", {
     name: /^Review for AAPL Stock, Primary brokerage,/u,

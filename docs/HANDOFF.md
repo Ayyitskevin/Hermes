@@ -1,7 +1,8 @@
 # Hermes Journal — active mobile handoff
 
 Status: verified Generic CSV Asset Class v1 Linux milestone · merged onto Local
-Playbook Library main with the fence renumbered to schema v6 · updated 2026-08-22
+Playbook Library main with the fence renumbered to schema v6, then re-merged
+after the symbol performance report (PR #18) landed on main · updated 2026-08-22
 
 ## Current handoff
 
@@ -60,11 +61,19 @@ verified:
   file, 2 tests) · `npm test` (40 files, 435 tests) · `npm run test:e2e` (39
   Playwright journeys) · `npm run ios:sync` · `npm audit --omit=dev` — all
   exit 0.
-- Post-merge evidence (2026-08-22, this merge commit): `cd mobile && pnpm
-  install` — exit 0; `pnpm typecheck` — exit 0; `pnpm test` — exit 0;
-  82 files, 985 tests passed. Playwright e2e was not rerun in the merge lane; main's
-  new import journeys were adapted to the mandatory fallback selector and
-  remain to be re-executed.
+- First-pass merge evidence (2026-08-22): `cd mobile && pnpm install` — exit
+  0; `pnpm typecheck` — exit 0; `pnpm test` — exit 0; 82 files, 985 tests
+  passed. Playwright e2e was not rerun in that lane.
+- Second-pass merge evidence (2026-08-22, after PR #18 landed on main):
+  `cd mobile && pnpm install` — exit 0; `pnpm typecheck` — exit 0;
+  `pnpm test` — exit 0; 84 files, 995 tests passed; `pnpm test:e2e` — exit 0;
+  all 147 Playwright journeys passed. Running e2e for the first time since the
+  first-pass merge exposed that the first pass had dropped this branch's
+  review-queue Stock/ETF identity when main moved queue rendering into
+  `review-queue-view.ts`; the second-pass merge restored it (queue heading
+  `SYMBOL · Stock|ETF`, batch-select label with asset class) and adapted the
+  four e2e/unit specs pinned to the pre-identity queue markup and to the
+  import flow living on the More screen.
 
 assumptions:
 
@@ -100,6 +109,108 @@ open:
 - Pass to Sonnet for final sign-off after the human publication decision. The
   broader autonomous Hermes product goal remains active; this Linux milestone
   is a coherent stopping point, not native release acceptance.
+
+## Prior milestone — Symbol Breakdown v1 (symbol performance report)
+
+> Historical snapshot from PR #18, merged to main 2026-08-22; current status
+> and open items are superseded by the active Generic CSV Asset Class v1
+> handoff above.
+
+Status: verified local Slice D-F Symbol Breakdown v1 Linux milestone · held for human financial-definition approval · updated 2026-07-14
+
+task: Deliver governed Symbol Breakdown v1 as a derived-only, mobile-first
+whole-workspace report with exact financial math, reconciled evidence, bounded
+disclosure, and no schema/store/archive change.
+
+stage: codex
+
+lane: local
+
+produced:
+
+- `mobile/src/core/symbol-performance-report.ts` pins
+  `symbol-performance-report-v1` and SHA-256
+  `171cebb9fcb6de1352eca186309928c0a617eeb1c0d79409f9e213a3ffcf7d1d`.
+  The mutually exclusive cohort excludes open/partial trades before missing
+  exact realized P&L, conserves every remaining trade into one exact
+  execution-derived symbol, and uses stable symbol code-unit order.
+- Cash totals remain canonical decimal strings. Cash expectancy and strict
+  replay-compatible R means use 12-decimal half-away-from-zero division; zero
+  is not a win and missing/incompatible R remains explicit coverage rather than
+  removing a cash contributor. Evidence uses traded date descending then stable
+  trade-subject ID and exposes account plus asset class.
+- `mobile/src/ui/symbol-performance-view.ts` adds the offline Reports card with
+  explicit whole-workspace, non-ranking, non-causal, non-predictive, and
+  non-advisory boundaries. It renders at most five groups and 25 contributors
+  per action, with live status and deterministic focus after disclosure.
+- Reports integration, hostile-content escaping, empty/exclusion states,
+  Trade Browser scope isolation, 320px/200% reflow, and exact demo evidence are
+  covered by unit and Playwright tests. Independent review found no core
+  correctness, security, or accessibility implementation defect; its initial
+  pager-coverage finding was closed with explicit 5→10→12 group and 25→50→56
+  contributor binder tests.
+- Browser archive tests prove the report recomputes identically after
+  matching-runtime export/restore. Product, roadmap, ledger, and Mac/device
+  contracts document the derived-only boundary and remaining native gates.
+- The implementation is an uncommitted local worktree on
+  `codex/trade-review-risk`, based on
+  `2841a67a35cd3712094e48464f21b8bfa3746905`, which still equals
+  `origin/main`. It has not been pushed or published because the new report
+  definition is financial logic and requires human approval.
+
+verified:
+
+- `cd mobile && npm ci` — exit 0; 164 packages installed, 165 audited, 0
+  vulnerabilities.
+- `cd mobile && npm run typecheck` — exit 0.
+- `cd mobile && npm run test:boundary` — exit 0; 1 file, 2 tests passed.
+- `cd mobile && npm test` — exit 0; 42 files, 413 tests passed.
+- `cd mobile && npm run test:e2e` — exit 0; all 38 Playwright journeys passed,
+  including exact Symbol Breakdown evidence, group focus, scope isolation,
+  offline operation, and 320px/200% reflow.
+- `cd mobile && npm run build` — exit 0; Vite transformed 65 modules and emitted
+  the production bundle.
+- `cd mobile && npm run ios:sync` — exit 0; the verified production bundle was
+  copied into iOS and Capacitor found only
+  `@capacitor-community/sqlite@8.1.0`. CocoaPods and `xcodebuild` were
+  unavailable and explicitly skipped.
+- `cd mobile && npm audit --omit=dev` — exit 0; 0 vulnerabilities.
+- `git diff --exit-code -- mobile/ios mobile/package-lock.json` and
+  `git diff --check` — exit 0; no tracked native/lock drift or whitespace
+  errors after sync.
+
+assumptions:
+
+- Symbol identity is exact current-projection text, not normalized ticker or
+  instrument identity. Identical text groups across retained accounts and
+  asset classes; account and asset class remain visible in contributor
+  evidence.
+- V1 is intentionally whole-workspace. Trade Browser account/date/day/search
+  controls do not rescope the report, and the report does not rank symbols or
+  establish causality, prediction, advice, or an incentive to trade.
+- Current archives already retain every required execution/review input, so
+  matching-runtime recomputation is sufficient and no persisted report or
+  migration is introduced.
+- Linux SQL.js/Chromium evidence proves deterministic contracts, not native
+  SQLCipher, Keychain, WKWebView, iOS lifecycle, VoiceOver, or physical-device
+  behavior. Fleet guard-layer screening was not evidenced.
+
+open:
+
+- HUMAN GATE: review and approve the checksum-pinned cohort, grouping,
+  exact-math, R-coverage, scope, and disclosure definition before commit, push,
+  Sonnet handoff, or any product/public claim.
+- HOLD native export→restore equality, VoiceOver disclosure/focus, Dynamic
+  Type, lifecycle/relaunch, SQLCipher/Keychain, and 320px physical-device
+  behavior until measured on a current Mac and iPhone.
+- The next Linux-buildable product slice should address the generic CSV
+  Stock/ETF asset-class contract. Direction/time/day reports, saved scopes,
+  fuller account/vocabulary management, attachments, and verified Delete All
+  Data remain separate governed slices; Delete All Data is irreversible and
+  requires its own human gate.
+- Do not start broker sync, trade execution, hosted Connect, Android, recurring
+  AI, TestFlight, App Store submission, price promises, or public comparative
+  claims from this slice.
 
 ## Prior milestone — Local Playbook Library V1
 

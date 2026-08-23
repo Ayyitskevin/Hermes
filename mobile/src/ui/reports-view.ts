@@ -36,6 +36,10 @@ import {
   symbolBreakdownSection,
 } from "./symbol-breakdown-view";
 import {
+  bindSymbolPerformanceView,
+  symbolPerformanceSection,
+} from "./symbol-performance-view";
+import {
   bindTagPatternsView,
   tagPatternsSection,
 } from "./tag-patterns-view";
@@ -406,6 +410,7 @@ export function reportsView(snapshot: JournalWorkspaceSnapshot): string {
     ${emotionPatternsSection(snapshot)}
     ${tagPatternsSection(snapshot)}
     ${setupPerformanceSection(snapshot)}
+    ${symbolPerformanceSection(snapshot)}
   </section>`;
 }
 
@@ -422,6 +427,7 @@ export function bindReportsView(
   bindEmotionPatternsView(root, snapshot);
   bindTagPatternsView(root, snapshot);
   bindSetupPerformanceView(root, snapshot);
+  bindSymbolPerformanceView(root, snapshot);
   const planCheck = root.querySelector<HTMLElement>("[data-plan-check]");
   if (planCheck === null) return;
   const report = buildPlanAdherenceReport(snapshot);

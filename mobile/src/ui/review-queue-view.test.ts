@@ -93,7 +93,7 @@ describe("review queue view", () => {
     const pendingSubject = base.trades[0]!.tradeSubjectId;
     const draftSubject = base.trades[1]!.tradeSubjectId;
 
-    expect(html.match(new RegExp(`<h4>${base.trades[1]!.symbol}</h4>`, "g"))).toHaveLength(2);
+    expect(html.match(new RegExp(`<h4>${base.trades[1]!.symbol} · (?:Stock|ETF)</h4>`, "g"))).toHaveLength(2);
     expect(html).toContain(`data-review-queue-trade="${pendingSubject}"`);
     expect(html).toContain(`data-review-trade="${pendingSubject}"`);
     expect(html).toContain(`value="${pendingSubject}"`);

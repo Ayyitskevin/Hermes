@@ -702,8 +702,8 @@ test("review queue groups unfinished work and restores focus after each regroup"
   await expect(page.locator('[data-review-queue-group="draft"]')).toHaveCount(0);
   await expect(pendingGroup.locator("[data-review-queue-trade]")).toHaveCount(2);
   await expect(pendingGroup.locator("[data-review-queue-trade] h4")).toHaveText([
-    "AAPL",
-    "MSFT",
+    "AAPL · Stock",
+    "MSFT · Stock",
   ]);
 
   await pendingGroup.getByRole("button", { name: /Review for MSFT/u }).click();
