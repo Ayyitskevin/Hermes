@@ -28,6 +28,11 @@ import {
   V5_MIGRATION_NAME,
   V5_MIGRATION_STATEMENTS,
   V5_MIGRATION_VERSION,
+  V6_MIGRATION_BODY,
+  V6_MIGRATION_CHECKSUM_SHA256,
+  V6_MIGRATION_NAME,
+  V6_MIGRATION_STATEMENTS,
+  V6_MIGRATION_VERSION,
   createCapacitorSchemaUpgrades,
   sha256Hex,
   v1MigrationChecksumInput,
@@ -35,6 +40,7 @@ import {
   v3MigrationChecksumInput,
   v4MigrationChecksumInput,
   v5MigrationChecksumInput,
+  v6MigrationChecksumInput,
 } from "./index";
 
 const REQUIRED_TABLES = [
@@ -213,6 +219,21 @@ async function createV4Database(): Promise<Database> {
   return db;
 }
 
+async function createV5Database(): Promise<Database> {
+  const db = await createV4Database();
+  db.run("BEGIN IMMEDIATE");
+  try {
+    for (const statement of V5_MIGRATION_STATEMENTS) db.run(statement);
+    db.run("PRAGMA user_version = 5");
+    db.run("COMMIT");
+  } catch (error) {
+    db.run("ROLLBACK");
+    db.close();
+    throw error;
+  }
+  return db;
+}
+
 function seedTradeSubject(db: Database): void {
   db.run("INSERT INTO currencies VALUES ('USD', 2, 'US Dollar')");
   db.run(
@@ -336,7 +357,7 @@ describe("mobile SQLite migration contract", () => {
     expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     expect(sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 
-    expect(MOBILE_SCHEMA_MIGRATIONS.map(({ toVersion }) => toVersion)).toEqual([1, 2, 3, 4, 5]);
+    expect(MOBILE_SCHEMA_MIGRATIONS.map(({ toVersion }) => toVersion)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(MOBILE_SCHEMA_MIGRATIONS[0]).toMatchObject({
       toVersion: V1_MIGRATION_VERSION,
       name: V1_MIGRATION_NAME,
@@ -383,6 +404,15 @@ describe("mobile SQLite migration contract", () => {
     expect(V5_MIGRATION_CHECKSUM_SHA256).toBe(
       "52ab663289a86a97bab754ccacf58b9f111fa87a55c166162d343fb0ae115e52",
     );
+    expect(MOBILE_SCHEMA_MIGRATIONS[5]).toMatchObject({
+      toVersion: V6_MIGRATION_VERSION,
+      name: V6_MIGRATION_NAME,
+      checksumSha256: V6_MIGRATION_CHECKSUM_SHA256,
+      checksumInput: v6MigrationChecksumInput(),
+    });
+    expect(V6_MIGRATION_CHECKSUM_SHA256).toBe(
+      "ea60ad987e0040dc98e81bea629a4adc348a9765f2956f969adb631dda575a0c",
+    );
 
     const firstCopy = createCapacitorSchemaUpgrades();
     const secondCopy = createCapacitorSchemaUpgrades();
@@ -392,6 +422,7 @@ describe("mobile SQLite migration contract", () => {
       { toVersion: 3, statements: [...V3_MIGRATION_STATEMENTS] },
       { toVersion: 4, statements: [...V4_MIGRATION_STATEMENTS] },
       { toVersion: 5, statements: [...V5_MIGRATION_STATEMENTS] },
+      { toVersion: 6, statements: [...V6_MIGRATION_STATEMENTS] },
     ]);
     expect(secondCopy).toEqual(firstCopy);
     expect(secondCopy).not.toBe(firstCopy);
@@ -444,6 +475,7 @@ describe("mobile SQLite migration contract", () => {
       ...V3_MIGRATION_BODY,
       ...V4_MIGRATION_BODY,
       ...V5_MIGRATION_BODY,
+      ...V6_MIGRATION_BODY,
     ].join("\n");
 
     for (const tableName of REQUIRED_TABLES) {
@@ -522,7 +554,7 @@ describe("mobile SQLite migration contract", () => {
     const db = await createMigratedDatabase();
     try {
       expect(queryColumn(db, "PRAGMA foreign_keys")).toEqual([1]);
-      expect(queryColumn(db, "PRAGMA user_version")).toEqual([5]);
+      expect(queryColumn(db, "PRAGMA user_version")).toEqual([6]);
       expect(queryColumn(db, "PRAGMA quick_check")).toEqual(["ok"]);
       expect(db.exec("PRAGMA foreign_key_check")).toEqual([]);
 
@@ -551,7 +583,7 @@ describe("mobile SQLite migration contract", () => {
         expect(indexes).toContain(indexName);
       }
 
-      expect(queryColumn(db, "SELECT version FROM schema_migrations ORDER BY version")).toEqual([1, 2, 3, 4, 5]);
+      expect(queryColumn(db, "SELECT version FROM schema_migrations ORDER BY version")).toEqual([1, 2, 3, 4, 5, 6]);
       expect(queryColumn(
         db,
         "SELECT checksum_sha256 FROM schema_migrations ORDER BY version",
@@ -561,6 +593,7 @@ describe("mobile SQLite migration contract", () => {
         V3_MIGRATION_CHECKSUM_SHA256,
         V4_MIGRATION_CHECKSUM_SHA256,
         V5_MIGRATION_CHECKSUM_SHA256,
+        V6_MIGRATION_CHECKSUM_SHA256,
       ]);
 
       expect(db.exec(
@@ -949,6 +982,102 @@ describe("mobile SQLite migration contract", () => {
         .toEqual([versionId]);
       expect(queryColumn(db, "SELECT version FROM schema_migrations ORDER BY version"))
         .toEqual([1, 2, 3, 4, 5]);
+      expect(db.exec("PRAGMA foreign_key_check")).toEqual([]);
+      expect(queryColumn(db, "PRAGMA quick_check")).toEqual(["ok"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("upgrades and replays the v6 parser-semantics fence without changing v5 data", async () => {
+    const db = await createV5Database();
+    try {
+      seedTradeSubject(db);
+      db.run(
+        "INSERT INTO instruments (id, workspace_id, symbol, asset_class, quote_currency_code, multiplier_text, created_at_ms) VALUES ('instrument-etf', 'workspace-1', 'SPY', 'etf', 'USD', '1', 2)",
+      );
+      const mappingJson = "{}";
+      for (const [suffix, recordedAt] of [["active", 2], ["rolled", 3]] as const) {
+        db.run(
+          `INSERT INTO import_batches (
+            id, workspace_id, account_id, source_kind, source_name, parser_id,
+            parser_version, input_sha256, mapping_json, mapping_sha256, imported_at_ms
+          ) VALUES (?, 'workspace-1', 'account-1', 'generic_csv', ?, 'generic-csv',
+            1, ?, ?, ?, ?)`,
+          [
+            `batch-${suffix}`,
+            `${suffix}.csv`,
+            (suffix === "active" ? "a" : "b").repeat(64),
+            mappingJson,
+            sha256Hex(mappingJson),
+            recordedAt,
+          ],
+        );
+        db.run(
+          `INSERT INTO import_source_rows (
+            id, batch_id, row_ordinal, source_text, normalized_row_json, row_sha256
+          ) VALUES (?, ?, 1, ?, '{}', ?)`,
+          [
+            `row-${suffix}`,
+            `batch-${suffix}`,
+            `legacy-${suffix}`,
+            (suffix === "active" ? "c" : "d").repeat(64),
+          ],
+        );
+        db.run(
+          `INSERT INTO import_receipts (
+            id, batch_id, outcome, source_row_count, accepted_row_count,
+            rejected_row_count, skipped_row_count, warning_count,
+            execution_version_count, result_sha256, recorded_at_ms
+          ) VALUES (?, ?, 'committed', 1, 1, 0, 0, 0, 0, ?, ?)`,
+          [
+            `receipt-${suffix}`,
+            `batch-${suffix}`,
+            (suffix === "active" ? "e" : "f").repeat(64),
+            recordedAt,
+          ],
+        );
+      }
+      db.run(
+        "INSERT INTO import_rollbacks VALUES ('rollback-rolled', 'receipt-rolled', 'Retained rollback', 0, ?, 4)",
+        ["9".repeat(64)],
+      );
+      const retainedState = () => ({
+        instruments: db.exec(
+          "SELECT id, symbol, asset_class FROM instruments ORDER BY id",
+        )[0]?.values,
+        batches: db.exec(
+          "SELECT id, parser_id, parser_version, mapping_json FROM import_batches ORDER BY id",
+        )[0]?.values,
+        rows: db.exec(
+          "SELECT id, batch_id, source_text FROM import_source_rows ORDER BY id",
+        )[0]?.values,
+        receipts: db.exec(
+          "SELECT id, batch_id, outcome FROM import_receipts ORDER BY id",
+        )[0]?.values,
+        rollbacks: db.exec(
+          "SELECT id, import_receipt_id, reason FROM import_rollbacks ORDER BY id",
+        )[0]?.values,
+      });
+      const before = retainedState();
+      db.run("BEGIN IMMEDIATE");
+      for (const statement of V6_MIGRATION_STATEMENTS) db.run(statement);
+      db.run("COMMIT");
+
+      expect(queryColumn(db, "PRAGMA user_version")).toEqual([5]);
+      expect(queryColumn(db, "SELECT count(*) FROM schema_migrations WHERE version = 6"))
+        .toEqual([1]);
+      expect(retainedState()).toEqual(before);
+
+      db.run("BEGIN IMMEDIATE");
+      for (const statement of V6_MIGRATION_STATEMENTS) db.run(statement);
+      db.run("PRAGMA user_version = 6");
+      db.run("COMMIT");
+
+      expect(queryColumn(db, "PRAGMA user_version")).toEqual([6]);
+      expect(queryColumn(db, "SELECT version FROM schema_migrations ORDER BY version"))
+        .toEqual([1, 2, 3, 4, 5, 6]);
+      expect(retainedState()).toEqual(before);
       expect(db.exec("PRAGMA foreign_key_check")).toEqual([]);
       expect(queryColumn(db, "PRAGMA quick_check")).toEqual(["ok"]);
     } finally {

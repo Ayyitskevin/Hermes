@@ -168,6 +168,7 @@ async function importOneClosedTrade(page: Page): Promise<void> {
     buffer: Buffer.from(csv),
   });
   await page.locator("#import-account").fill("Primary brokerage");
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", { name: "Import 2 executions" }).click();
   await expect(page.getByRole("heading", { name: "More", exact: true })).toBeVisible();
@@ -186,6 +187,7 @@ async function importOneOpenTrade(page: Page): Promise<void> {
     buffer: Buffer.from(csv),
   });
   await page.locator("#import-account").fill("Primary brokerage");
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", { name: "Import 1 execution" }).click();
   await expect(page.getByRole("heading", { name: "More", exact: true })).toBeVisible();
@@ -302,6 +304,7 @@ test("a confirmed import commit recovery suppresses stale review-clear actions",
     buffer: Buffer.from(csv),
   });
   await page.locator("#import-account").fill("Primary brokerage");
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await injectNextReceiptProjectionFailure(page);
   await page.getByRole("button", { name: "Import 1 execution" }).click();

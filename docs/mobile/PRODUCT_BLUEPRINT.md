@@ -70,7 +70,9 @@ Primary audience:
 Options, futures, forex, crypto, and prop-platform traders are discovery
 segments, not launch-audience claims. Hermes may target them only after explicit
 instrument contracts, parsers, multipliers, fees, and reconciliation fixtures
-exist; generic CSV rows are stock-only today.
+exist. Generic CSV now accepts explicit Stock/ETF rows, including mixed files,
+through a versioned asset-class mapping/fallback contract; it does not imply
+options, futures, forex, or crypto file support.
 
 Core jobs:
 
@@ -130,7 +132,7 @@ pricing also requires explicit owner approval.
 
 | Capability | Core launch | Later local | Connect candidate |
 |---|---|---|---|
-| Manual executions and generic CSV | Stock/ETF manual; stock-only generic CSV | Asset-class mapping and broker parser packs | Read-only scheduled imports |
+| Manual executions and generic CSV | Stock/ETF manual and generic CSV with explicit mapped/fallback class | Broker parser packs; options/futures/forex/crypto contracts | Read-only scheduled imports |
 | Exact fills, fees, partial exits, long/short | Exact fills; fees representable in declared currency minor units; stock/ETF contracts | Options/futures/forex/crypto contracts | Provider reconciliation |
 | Notes, setup/mistake/emotion tags, playbooks | Versioned reviews plus stable-ID Local Playbook Library | User-authored reflection templates and richer review queues | Private mentor comments |
 | Core reports and drill-down | Currency metrics; percent/R only after versioned bases | Deeper comparisons and local insight feed | Cross-device aggregates |
@@ -297,7 +299,7 @@ never appear without their inspectable, versioned denominator.
 
 Slice C-B adds local-only, previewed restore for current
 `hermes-journal-export` v1 files. The native adapter, covered by Linux
-repository/codec tests, exports `sqlite-table-set` payload v2 for schema v5:
+repository/codec tests, exports `sqlite-table-set` payload v2 for schema v6:
 40 tables and 314 pinned ordered columns, including the full playbook
 definition/version/rule/head/submission/link history. Its decoder verifies the
 envelope checksum, canonical rows and signed 64-bit integers, table/state
@@ -317,7 +319,10 @@ Compatibility is explicit rather than inferred. Restore also accepts the prior
 schema-v4 native payload v1 and browser payload v2 only after verifying each
 archive's original state, governed-report, and summary claims. Migration then
 adds an empty explicit library and null review-definition links; legacy review
-text is never guessed into durable identity. Current native v2/schema v5 and
+text is never guessed into durable identity. The receipt-only schema-v6
+generic-CSV asset-class fence keeps parser-v1 runtimes from silently reopening
+class-aware state, and the legacy migration-baseline upgrade appends both the
+v5 and v6 receipts. Current native v2/schema v6 and
 browser v3 round trips preserve exact library history and links, allow continued
 immutable writing, and reproduce the same portable state/report digests and
 summary on re-export.
@@ -328,7 +333,7 @@ is not yet a complete native backup: attachment catalog v1 is empty, archives
 with attachments fail closed, and Files, interruption/lifecycle, low-storage,
 and near-limit memory behavior remain native gates. Delete All Data remains
 unavailable. Browser v1 and pre-v4 native table sets remain unsupported.
-On-device v4→v5 retained-data/interruption migration, SQLCipher/Keychain
+On-device v4→v5 and v5→v6 retained-data/interruption migration, SQLCipher/Keychain
 persistence, Files/WKWebView lifecycle, VoiceOver, Dynamic Type, and physical-
 device restore remain Mac/iPhone release gates.
 
@@ -1585,8 +1590,16 @@ Explicit Apply stores the selected revision; ad hoc text stays null-linked, and
 legacy review-derived names are never guessed or promoted. User-authored
 reflection templates remain open.
 
+Generic CSV Asset Class v1 adds explicit Stock/ETF import classification with
+parser v2, an optional per-row asset-class mapping over a mandatory visible
+fallback, class-aware no-ID identity isolation, and the receipt-only schema-v6
+downgrade fence (checksum
+`ea60ad987e0040dc98e81bea629a4adc348a9765f2956f969adb631dda575a0c`), all
+without changing the outer archive envelope, native payload v2, or browser
+payload v3 version numbers.
+
 The outer archive envelope remains v1 while native `sqlite-table-set` payload
-v2 carries schema v5 and browser `browser-session-state` payload v3 carries the
+v2 carries schema v6 and browser `browser-session-state` payload v3 carries the
 development state. Legacy native payload v1/schema v4 and browser payload v2
 restore only after their original state/report/summary claims verify; migration
 creates an empty library and null links. Current round trips preserve full
@@ -1615,7 +1628,7 @@ while explicitly leaving all native rows NOT RUN. None of these reliability
 milestones changes a schema, migration, formula, archive, or financial
 definition. Linux SQL.js and production Chromium evidence establish only the
 deterministic source/repository/browser contracts. Native restore acceptance on
-a Mac/iPhone; v4→v5 retained-data/interruption migration; playbook history and
+a Mac/iPhone; v4→v5 and v5→v6 retained-data/interruption migration; playbook history and
 exact review-link persistence; SQLCipher, Keychain, Files, WKWebView, lifecycle,
 VoiceOver, Dynamic Type, and physical-device behavior; verified Delete All
 Data; the remaining reports; and later attachment round-trip remain NOT RUN or

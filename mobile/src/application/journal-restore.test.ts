@@ -16,7 +16,7 @@ function verifiedPreview(
     reportSha256: "c".repeat(64),
     exportedAtUs: "1800000000000000",
     payloadKind: "sqlite-table-set",
-    payloadVersion: 1,
+    payloadVersion: 2,
     target: "empty",
     summary: {
       workspaceName: "My Journal",

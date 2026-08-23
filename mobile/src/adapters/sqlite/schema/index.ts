@@ -35,6 +35,13 @@ import {
   V5_MIGRATION_VERSION,
   v5MigrationChecksumInput,
 } from "./v5";
+import {
+  V6_MIGRATION_CHECKSUM_SHA256,
+  V6_MIGRATION_NAME,
+  V6_MIGRATION_STATEMENTS,
+  V6_MIGRATION_VERSION,
+  v6MigrationChecksumInput,
+} from "./v6";
 
 export interface MobileSchemaMigration {
   readonly toVersion: number;
@@ -79,6 +86,13 @@ export const MOBILE_SCHEMA_MIGRATIONS: readonly MobileSchemaMigration[] = Object
     checksumSha256: V5_MIGRATION_CHECKSUM_SHA256,
     checksumInput: v5MigrationChecksumInput(),
     statements: V5_MIGRATION_STATEMENTS,
+  }),
+  Object.freeze({
+    toVersion: V6_MIGRATION_VERSION,
+    name: V6_MIGRATION_NAME,
+    checksumSha256: V6_MIGRATION_CHECKSUM_SHA256,
+    checksumInput: v6MigrationChecksumInput(),
+    statements: V6_MIGRATION_STATEMENTS,
   }),
 ]);
 
@@ -134,4 +148,12 @@ export {
   V5_MIGRATION_VERSION,
   v5MigrationChecksumInput,
 } from "./v5";
+export {
+  V6_MIGRATION_BODY,
+  V6_MIGRATION_CHECKSUM_SHA256,
+  V6_MIGRATION_NAME,
+  V6_MIGRATION_STATEMENTS,
+  V6_MIGRATION_VERSION,
+  v6MigrationChecksumInput,
+} from "./v6";
 export { sha256Hex } from "./checksum";

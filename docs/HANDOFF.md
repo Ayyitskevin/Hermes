@@ -1,8 +1,122 @@
 # Hermes Journal — active mobile handoff
 
-Status: verified local Slice D-F Symbol Breakdown v1 Linux milestone · held for human financial-definition approval · updated 2026-07-14
+Status: verified Generic CSV Asset Class v1 Linux milestone · merged onto Local
+Playbook Library main with the fence renumbered to schema v6, then re-merged
+after the symbol performance report (PR #18) landed on main · updated 2026-08-22
 
 ## Current handoff
+
+task: Deliver Generic CSV Asset Class v1: explicit Stock/ETF classification,
+legacy-safe replay, durable export/restore retention, and same-symbol class
+clarity without changing execution-source identity.
+
+stage: codex
+
+lane: fleet-handoff
+
+produced:
+
+- Generic CSV parser metadata advances to v2. Import always requires a visible
+  Stock/ETF fallback, may map one optional asset-class column, applies the
+  fallback only to blank/unmapped cells, accepts a conservative documented
+  alias set, never infers class from ticker, and blocks the whole batch for an
+  unsupported mapped value. Review shows resolved class plus row, source line,
+  one-based column, field, and escaped raw-value evidence.
+- Execution source identity deliberately remains `generic-csv:v1`. Mapping
+  provenance is pinned as `csv-asset-class-v1`, source payloads bind the
+  resolved class, and exact parser-v1 implicit-Stock replay remains idempotent,
+  including retained files whose class-like header the old parser ignored.
+  ETF rows never use that legacy bridge.
+- Reusing one external execution ID with a changed class rejects atomically.
+  No-ID identities fail closed when the same intrinsic occurrence appears
+  under Stock and ETF, across active, voided, and historical native sources and
+  active/inactive browser state. Restore applies that namespace invariant to
+  every source kind so a crafted archive cannot bypass it by relabeling a
+  Generic CSV key as manual.
+- Schema v6 is a receipt-only downgrade fence: it changes no table or column
+  shape, preserves every schema-v5 fact, and prevents parser-v1 runtimes from
+  silently reopening class-aware state. The fence originally landed as schema
+  v5 and was renumbered to v6 when this branch merged with main's Local
+  Playbook Library v5 migration. Native archive payload remains
+  `sqlite-table-set` v2, now pinned to schema v6; browser development remains
+  `browser-session-state` v3. The prior schema-v4 native payload v1 and
+  browser payload v2 legacy restore windows are retained, and the legacy
+  migration-baseline upgrade now appends both the v5 and v6 receipts.
+  Matching-runtime restore rejects mismatched current payload/schema pairs and
+  retains class identity through export, preview, commit, retry
+  reconciliation, and re-export.
+- Preview rows, Trades cards, trade-review dialogs and actions, Journal queues,
+  recent activity, and selection controls expose Stock/ETF identity so one
+  symbol can be reviewed in both classes without ambiguous controls. Import
+  fallback status stays live, option changes invalidate stale previews, and
+  the workflow retains its 320px/200% reflow boundary.
+- README, ledger contract, product blueprint, iOS roadmap, Mac checklist, and
+  this handoff document schema v6, native payload v2, browser payload v3,
+  exact-runtime compatibility, and remaining native acceptance gates.
+
+verified:
+
+- Pre-merge branch evidence (2026-07-14 lane, fence then numbered v5):
+  `cd mobile && npm ci` · `npm run typecheck` · `npm run test:boundary` (1
+  file, 2 tests) · `npm test` (40 files, 435 tests) · `npm run test:e2e` (39
+  Playwright journeys) · `npm run ios:sync` · `npm audit --omit=dev` — all
+  exit 0.
+- First-pass merge evidence (2026-08-22): `cd mobile && pnpm install` — exit
+  0; `pnpm typecheck` — exit 0; `pnpm test` — exit 0; 82 files, 985 tests
+  passed. Playwright e2e was not rerun in that lane.
+- Second-pass merge evidence (2026-08-22, after PR #18 landed on main):
+  `cd mobile && pnpm install` — exit 0; `pnpm typecheck` — exit 0;
+  `pnpm test` — exit 0; 84 files, 995 tests passed; `pnpm test:e2e` — exit 0;
+  all 147 Playwright journeys passed. Running e2e for the first time since the
+  first-pass merge exposed that the first pass had dropped this branch's
+  review-queue Stock/ETF identity when main moved queue rendering into
+  `review-queue-view.ts`; the second-pass merge restored it (queue heading
+  `SYMBOL · Stock|ETF`, batch-select label with asset class) and adapted the
+  four e2e/unit specs pinned to the pre-identity queue markup and to the
+  import flow living on the More screen.
+
+assumptions:
+
+- V1 supports Stock and ETF only. It does not classify options, futures,
+  crypto, forex, or tickers heuristically. A broker-specific adapter may add a
+  wider documented contract in a separate slice.
+- The visible fallback is an explicit user choice for blank/unmapped records,
+  not evidence that Hermes independently identified an instrument. A nonblank
+  mapped class always overrides it or blocks the batch.
+- The legacy bridge applies only to exact retained parser-v1 evidence that
+  resolves to Stock. A pre-v6 live native database migrates forward in place;
+  prior schema-v4 archives restore through the retained legacy payload
+  windows, while a schema-v5 payload-v2 archive requires its matching v5
+  runtime because current-payload restore pins the exact migration roster.
+- Linux SQL.js/Chromium evidence proves deterministic contracts, not native
+  SQLCipher, Keychain, Capacitor migration interruption, WKWebView lifecycle,
+  VoiceOver, Files handoff, or physical-device behavior. Fleet guard-layer
+  screening was not evidenced.
+
+open:
+
+- HOLD merge/publication decisions for human approval because this slice
+  changes financial-import classification and adds a schema compatibility
+  fence.
+- HOLD retained-data v5→v6 (and the still-open v4→v5) interruption/relaunch
+  and downgrade behavior, native export/restore/re-export, Files selection,
+  low-storage/near-limit memory, VoiceOver, Dynamic Type, and 320px behavior
+  until measured on a current Mac and iPhone.
+- Wider asset classes, broker-specific identities, attachment round-trip,
+  verified Delete All Data, remaining report families, saved scope, hosted
+  sync, Android, recurring AI, TestFlight, and App Store work remain separate
+  governed slices.
+- Pass to Sonnet for final sign-off after the human publication decision. The
+  broader autonomous Hermes product goal remains active; this Linux milestone
+  is a coherent stopping point, not native release acceptance.
+
+## Prior milestone — Symbol Breakdown v1 (symbol performance report)
+
+> Historical snapshot from PR #18, merged to main 2026-08-22; current status
+> and open items are superseded by the active Generic CSV Asset Class v1
+> handoff above.
+
+Status: verified local Slice D-F Symbol Breakdown v1 Linux milestone · held for human financial-definition approval · updated 2026-07-14
 
 task: Deliver governed Symbol Breakdown v1 as a derived-only, mobile-first
 whole-workspace report with exact financial math, reconciled evidence, bounded
@@ -99,6 +213,9 @@ open:
   claims from this slice.
 
 ## Prior milestone — Local Playbook Library V1
+
+> Historical snapshot; current status and open items are superseded by the
+> active Generic CSV Asset Class v1 handoff above.
 
 Status: Local Playbook Library V1 locally verified · final integration and
 publication evidence pending · updated 2026-07-25

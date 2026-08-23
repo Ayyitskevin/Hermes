@@ -124,6 +124,7 @@ async function importRepeatedClosedTrades(
     buffer: Buffer.from(csv),
   });
   await page.locator("#import-account").fill("Primary brokerage");
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", {
     name: `Import ${tradeCount * 2} executions`,

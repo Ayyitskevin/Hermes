@@ -33,6 +33,7 @@ async function establishLocalJournal(page: Page): Promise<void> {
     buffer: Buffer.from(csv),
   });
   await page.locator("#import-account").fill("Primary brokerage");
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", { name: "Import 2 executions" }).click();
   await expect(page.getByRole("heading", { name: "More", exact: true }))
@@ -142,7 +143,7 @@ test("a narrow local flow preserves the exact applied playbook snapshot after a 
   const appliedVersion = appliedVersionLabel.replace(/^v/u, "");
 
   const queueItem = page.locator("[data-review-queue-trade]").filter({
-    has: page.getByRole("heading", { name: "AAPL", exact: true }),
+    has: page.getByRole("heading", { name: "AAPL · Stock", exact: true }),
   });
   await queueItem.getByRole("button", {
     name: /^Review for AAPL Stock, Primary brokerage,/u,

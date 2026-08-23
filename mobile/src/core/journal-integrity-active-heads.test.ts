@@ -55,6 +55,7 @@ function prepareFixture(
     accountName: "Active-head account",
     timeZone: "America/New_York",
     defaultCurrency: "USD",
+    defaultAssetClass: "stock",
   });
 }
 
@@ -461,7 +462,7 @@ describe("active-head void/rollback report exclusion", () => {
     // Direct preview path also rejects OCC options before any store commit.
     const optionPreview = previewGenericCsvImport(
       "Symbol,Side,Quantity,Price,Timestamp\nAAPL250117C00150000,BUY,1,2.5,2026-01-02T15:00:00Z",
-      { timeZone: "UTC" },
+      { timeZone: "UTC", defaultAssetClass: "stock" },
     );
     expect(optionPreview.status).toBe("invalid");
     expect(optionPreview.validRows).toBe(0);

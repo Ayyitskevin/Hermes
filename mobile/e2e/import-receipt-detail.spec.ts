@@ -16,6 +16,7 @@ async function chooseCsv(page: Page, name: string, rows: readonly string[]): Pro
 }
 
 async function previewAndImport(page: Page, count: number): Promise<void> {
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", { name: `Import ${count} execution${count === 1 ? "" : "s"}` }).click();
   await expect(page.getByRole("heading", { name: "More", exact: true })).toBeVisible();
@@ -77,6 +78,7 @@ test("receipt reconciliation distinguishes accepted, existing, skipped, and writ
     "msft-in,MSFT,BTO,1,400,0,USD,2026-07-09T15:30:00Z",
     ",,,,,,,",
   ]);
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await expect(page.getByText("2 valid · 0 rejected · 1 skipped")).toBeVisible();
   await page.getByRole("button", { name: "Import 2 executions" }).click();
@@ -383,7 +385,7 @@ test("large receipt guidance stays bounded, paginates exactly, and rejects a tam
   await chooseCsv(page, "large-again.csv", rows);
   await expect(guide).toHaveCount(0);
   await expect(page.locator("#import-status")).toHaveText(
-    "large-again.csv selected. Preview it before import.",
+    "large-again.csv selected. Choose a fallback asset class, then preview it.",
   );
   expect(await page.locator("#import-file").evaluate((input) => (
     (input as HTMLInputElement).files?.[0]?.name
@@ -437,6 +439,7 @@ test("a proven CSV commit retries only its receipt refresh", async ({ page }) =>
   await chooseCsv(page, "refresh-only.csv", [
     "refresh-only,AAPL,BTO,1,100,0,USD,2026-07-11T14:30:00Z",
   ]);
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await expect(page.getByRole("heading", { name: "Ready to import" })).toBeVisible();
   const storageBeforeCommit = await page.evaluate(() => JSON.stringify(window.localStorage));

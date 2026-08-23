@@ -1,6 +1,6 @@
 # Hermes Journal local ledger contract
 
-Status: implemented execution + versioned trade/day review + schema-v5 Local Playbook Library + receipt/rhythm projections + eleven governed derived reports + trade-browser scope/facets + local restore + journal integrity suite (unsupported-instrument fail-closed, golden fixtures, projection invariants, active-head void/rollback report exclusion, open/partial realized consistency) · 2026-07-25
+Status: implemented execution + Stock/ETF CSV contract + versioned trade/day review + schema-v5 Local Playbook Library + receipt-only schema-v6 asset-class fence + receipt/rhythm projections + eleven governed derived reports + trade-browser scope/facets + local restore + journal integrity suite (unsupported-instrument fail-closed, golden fixtures, projection invariants, active-head void/rollback report exclusion, open/partial realized consistency) · 2026-08-22
 
 The current workspace contains 39 bounded Slice D increments: 33 derived-only
 presentation/projection increments and six write-capable exceptions.
@@ -66,6 +66,10 @@ legacy desktop journal schema is not part of this contract.
     library. Legacy native/browser restore creates an empty library and null
     review-definition links only after the original state, report, and summary
     claims verify.
+17. Generic CSV class is explicit. Every file requires a user-selected Stock or
+    ETF fallback; an optional mapped class cell overrides it when nonblank.
+    Unsupported or ambiguous class values reject the batch. Tickers never imply
+    class, and the same no-ID fill cannot be reclassified across classes.
 
 
 ## Import sequence
@@ -74,6 +78,7 @@ legacy desktop journal schema is not part of this contract.
 local File input
   → bounded RFC 4180 parser
   → inferred or explicit column mapping
+  → mapped Stock/ETF class or the mandatory visible fallback
   → canonical decimals + side aliases + IANA/offset timestamp validation
   → row preview and issues
   → revision digest over input, options, mapping, rows, and issues
@@ -99,6 +104,23 @@ import idempotent. Renaming an otherwise identical file intentionally creates a
 distinct receipt with zero newly written execution versions. A no-ID export
 cannot prove that a changed row is a correction;
 broker-specific adapters should supply documented stable execution identities.
+
+Generic CSV parser metadata is version 2, while execution source identity stays
+at `generic-csv:v1` so existing facts do not fork. Mapping provenance records
+the `csv-asset-class-v1` contract, chosen fallback, and mapped column. Source
+payloads bind the resolved class. For an active pre-contract file that was
+provably implicit Stock, exact-file lookup also checks parser-v1 mapping facts,
+and execution replay accepts the exact legacy class-absent payload hash only on
+an existing Stock instrument. ETF rows never use that bridge. A same-symbol
+Stock and ETF are distinct instruments when the source identity proves distinct
+fills; reuse of one external ID with a changed class rejects the whole batch.
+For no-ID fills, a cross-class match fails closed rather than double-counting a
+row whose correction intent cannot be proven. No schema, native table-set, or
+browser archive-payload shape changed for this parser contract. Because an
+older runtime would interpret the same retained facts differently, schema v5
+adds a receipt-only downgrade fence and the adapter payload contracts advance
+to native v2 and browser v3. The schema-v4 tables/columns, native table format
+v1, and browser inner state v2 remain unchanged.
 
 Blank source records are preserved and counted as skipped. Invalid rows block
 the commit; Hermes does not silently import only the convenient subset of a
@@ -1394,10 +1416,11 @@ Native SQLCipher operation, Keychain loss/reinstall behavior, actual device and
 iCloud backup inclusion, restore with its Keychain item, CocoaPods resolution,
 and kill/relaunch migration recovery remain Mac/physical-device gates. The v1
 ledger, v2 command reconciliation, v3 trade-review statements, v4 daily-journal
-statements, and v5 playbook-library statements are replay-safe in source for the
-plugin's statement/user-version commit gap, but retained-data/interruption tests
-through v4→v5 are NOT RUN and are required to prove the native lifecycle. No
-privacy or recovery claim may be strengthened
+statements, v5 playbook-library statements, and the receipt-only v6 parser
+fence are replay-safe in source for the plugin's statement/user-version commit
+gap, but retained-data/interruption tests through v4→v5 and v5→v6 are NOT RUN
+and are required to prove the native lifecycle. No privacy or recovery claim
+may be strengthened
 until those behaviors are observed. Because SQLCipher is bundled, App Store
 export-compliance answers also require a human determination.
 
@@ -1413,7 +1436,9 @@ or plugin-runtime evidence.
   source rows, inactive/history facts, immutable review versions, submission
   receipts, formula definitions, or stable trade subjects.
 - Current native payload v2 is `sqlite-table-set`. Its 40-table, 314-ordered-
-  column signature is pinned to schema v5 and includes every playbook definition,
+  column signature is pinned to schema v6 (the receipt-only v6 asset-class
+  fence changes only the migration receipts) and includes every playbook
+  definition,
   immutable version, ordered rule, current head, submission, and exact review
   link. SQLite integers are canonical decimal strings; rows and JSON keys are
   deterministic; table-set or column drift fails closed. Live table-SQL hashes
@@ -1438,7 +1463,7 @@ or plugin-runtime evidence.
   archive containing attachments. Blob/File delivery and parsing can multiply
   the 64 MiB input in memory; native near-limit and low-storage behavior remain
   device gates.
-- Native restore accepts current payload v2/schema v5 and legacy payload v1/
+- Native restore accepts current payload v2/schema v6 and legacy payload v1/
   schema v4. The decoder verifies the envelope checksum, exact pinned table/
   column signature, canonical strict row order, primary-key uniqueness,
   nullable/type rules, signed SQLite 64-bit integers, row counts, portable-state
@@ -1464,10 +1489,12 @@ or plugin-runtime evidence.
   explicit playbook library and null review-definition links. Hermes never
   guesses or promotes review-derived names. Browser v1 and pre-v4 native table
   sets remain unsupported.
-- Current native v2/schema-v5 and browser-v3 restore preserve exact definition/
-  version/rule/head/submission/link history. Continued immutable writes succeed,
-  and re-export reproduces exact portable state/report digests and summary.
-  On-device v4→v5 retained-data/interruption proof remains a Mac/iPhone gate.
+- Current native v2/schema-v6 and browser-v3 restore preserve exact definition/
+  version/rule/head/submission/link history and Generic CSV class identity.
+  Continued immutable writes succeed, and re-export reproduces exact portable
+  state/report digests and summary. The legacy migration-baseline upgrade
+  appends both the v5 and v6 receipts. On-device v4→v5 and v5→v6
+  retained-data/interruption proof remains a Mac/iPhone gate.
 - More exposes restore below the export card only for the local empty journal.
   The UI rejects `File.size` above 64 MiB before `File.text()`, invalidates stale
   previews on file change/cancel, displays adapter-recomputed summary and
@@ -1511,9 +1538,13 @@ retained authored inputs and selected-file ownership, stale preview/commit
 removal, early-failure focus at 320px/200% text, stale asynchronous completion
 cancellation at the 390x844 default scale, ready/invalid mapping state plus
 final-commit focus at 320/421/568px with 200% text, and local-storage/request/
-import-history neutrality. Regression fixtures also cover overlapping receipts,
-dependent rollback atomicity, stable trade
-subjects, equal-timestamp cross-batch ordering, reversed restore order, causal
+import-history neutrality. Regression fixtures also require and focus the
+explicit fallback, cover mixed mapped Stock/ETF files, unsupported-class
+rejection, class-change invalidation, distinct same-symbol instruments,
+cross-class external/no-ID atomic conflicts, parser-v1 implicit-Stock
+receipt/payload replay, and export/restore retention. They also cover
+overlapping receipts, dependent rollback atomicity, stable trade subjects,
+equal-timestamp cross-batch ordering, reversed restore order, causal
 clock rollback, and immutable input-head digests. Manual-entry coverage adds
 tamper detection, offset-to-IANA matching, DST gap/fold handling, fee
 precision/range limits, exact two-fill P&L, schema-backed response-loss
@@ -1562,7 +1593,7 @@ Exact final integration counts and publication evidence remain in the active
 handoff rather than this contract. Daily Journal coverage adds normalized
 Unicode boundaries, immutable
 dates/version chains, submission idempotency, optimistic conflicts, atomic
-session/SQLite commits, lost-response reconciliation, v3→v4 migration,
+session/SQLite commits, lost-response reconciliation, v3→v4 and v4→v5 migration,
 content-bound native/browser restore validation, trading/no-trade display,
 explicit draft/completed saves, demo isolation, focus/busy/error behavior, and
 320px/200% browser reflow. Stale-head UI coverage composes two production

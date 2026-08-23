@@ -164,6 +164,7 @@ async function unlinkedReviewArchiveContents(
       accountName: "Main brokerage",
       timeZone: "America/New_York",
       defaultCurrency: "USD",
+    defaultAssetClass: "stock",
     }));
     const tradeSubjectId = imported.ledger.tradeSubjects[0]?.tradeSubjectId;
     if (tradeSubjectId === undefined) throw new Error("Missing unlinked review trade subject.");
@@ -233,6 +234,7 @@ async function versionedPlaybookArchiveContents(): Promise<string> {
       accountName: "Main brokerage",
       timeZone: "America/New_York",
       defaultCurrency: "USD",
+    defaultAssetClass: "stock",
     }));
     const legacyTradeSubjectId = imported.ledger.tradeSubjects[0]?.tradeSubjectId;
     const linkedTradeSubjectId = imported.ledger.tradeSubjects[1]?.tradeSubjectId;
@@ -432,7 +434,7 @@ function legacyV1ArchiveContents(contents: string): string {
   );
   const migrations = table(archive, "schema_migrations");
   const versionIndex = columnPosition(migrations, "version");
-  migrations.rows = migrations.rows.filter((row) => row[versionIndex] !== "5");
+  migrations.rows = migrations.rows.filter((row) => Number(row[versionIndex]) <= 4);
   sortAndRecomputeTable(migrations);
   recomputeState(archive);
   return resign(archive);
@@ -663,7 +665,7 @@ describe("SQLite journal restore payload decoder", () => {
       attachments: "0",
       attachmentBytes: "0",
     });
-    expect(sqliteRestoreArchiveTable(decoded, "schema_migrations").rows).toHaveLength(5);
+    expect(sqliteRestoreArchiveTable(decoded, "schema_migrations").rows).toHaveLength(6);
     expect(Object.isFrozen(decoded)).toBe(true);
     expect(Object.isFrozen(decoded.tables)).toBe(true);
     expect(Object.isFrozen(decoded.tables[0]?.columns)).toBe(true);
@@ -682,7 +684,7 @@ describe("SQLite journal restore payload decoder", () => {
     expect(decoded.payloadVersion).toBe(1);
     expect(decoded.source.schemaUserVersion).toBe(4);
     expect(decoded.tables.map(({ name }) => name)).toEqual(SQLITE_JOURNAL_ARCHIVE_V1_TABLES);
-    expect(sqliteRestoreArchiveTable(decoded, "schema_migrations").rows).toHaveLength(5);
+    expect(sqliteRestoreArchiveTable(decoded, "schema_migrations").rows).toHaveLength(6);
     expect(decoded.stateSha256).toBe(envelope.stateSha256);
     expect(decoded.summary).toEqual(envelope.summary);
     expect(decoded.claimedReportSha256).toBe(envelope.reportSha256);
@@ -1330,6 +1332,129 @@ describe("SQLite journal restore payload decoder", () => {
     recomputeChangedTables(orphaned, "execution_versions");
     expect(() => decodeSqliteJournalRestoreArchive(resign(orphaned)))
       .toThrow(/version without an execution/i);
+  });
+
+  it("rejects a cross-class no-ID namespace relabeled as manual on historical voided state", () => {
+    const poisoned = mutableArchive(populatedContents);
+    const instruments = table(poisoned, "instruments");
+    const stockInstrument = instruments.rows[0];
+    if (stockInstrument === undefined) throw new Error("Missing populated instrument.");
+    const etfInstrument = [...stockInstrument];
+    setRowCell(instruments, etfInstrument, "id", "instrument-etf");
+    setRowCell(instruments, etfInstrument, "asset_class", "etf");
+    instruments.rows.push(etfInstrument);
+
+    const executions = table(poisoned, "executions");
+    const stockExecution = executions.rows[0];
+    if (stockExecution === undefined) throw new Error("Missing populated execution.");
+    const etfExecution = [...stockExecution];
+    setRowCell(executions, etfExecution, "id", "execution-etf");
+    setRowCell(executions, etfExecution, "instrument_id", "instrument-etf");
+    setRowCell(executions, etfExecution, "ledger_sequence", "2");
+    setRowCell(executions, etfExecution, "identity_sha256", "d".repeat(64));
+    executions.rows.push(etfExecution);
+
+    const versions = table(poisoned, "execution_versions");
+    const stockVersion = versions.rows[0];
+    if (stockVersion === undefined) throw new Error("Missing populated execution version.");
+    const etfVersionOne = [...stockVersion];
+    setRowCell(versions, etfVersionOne, "id", "version-etf-one");
+    setRowCell(versions, etfVersionOne, "execution_id", "execution-etf");
+    setRowCell(versions, etfVersionOne, "version_sha256", "e".repeat(64));
+    const etfVersionTwo = [...etfVersionOne];
+    setRowCell(versions, etfVersionTwo, "id", "version-etf-two");
+    setRowCell(versions, etfVersionTwo, "version_number", "2");
+    setRowCell(versions, etfVersionTwo, "is_void", "1");
+    setRowCell(versions, etfVersionTwo, "edit_reason", "Rolled back import");
+    setRowCell(versions, etfVersionTwo, "version_sha256", "f".repeat(64));
+    setRowCell(versions, etfVersionTwo, "recorded_at_ms", "2");
+    versions.rows.push(etfVersionOne, etfVersionTwo);
+
+    const heads = table(poisoned, "execution_heads");
+    const stockHead = heads.rows[0];
+    if (stockHead === undefined) throw new Error("Missing populated execution head.");
+    const etfHead = [...stockHead];
+    setRowCell(heads, etfHead, "execution_id", "execution-etf");
+    setRowCell(heads, etfHead, "execution_version_id", "version-etf-two");
+    setRowCell(heads, etfHead, "changed_at_ms", "2");
+    heads.rows.push(etfHead);
+
+    const stableSourceKey = `generic-csv:v1:fingerprint:${"a".repeat(64)}:1`;
+    const sources = table(poisoned, "execution_sources");
+    sources.rows.push(
+      rowFor(sources, {
+        id: "source-stock",
+        execution_version_id: "version-one",
+        workspace_id: "workspace:primary",
+        source_kind: "manual",
+        stable_source_key: stableSourceKey,
+        source_payload_sha256: "1".repeat(64),
+        recorded_at_ms: "1",
+      }),
+      rowFor(sources, {
+        id: "source-etf-history",
+        execution_version_id: "version-etf-one",
+        workspace_id: "workspace:primary",
+        source_kind: "manual",
+        stable_source_key: stableSourceKey,
+        source_payload_sha256: "2".repeat(64),
+        recorded_at_ms: "1",
+      }),
+    );
+    poisoned.summary.executionVersions = "3";
+    recomputeChangedTables(
+      poisoned,
+      "instruments",
+      "executions",
+      "execution_versions",
+      "execution_heads",
+      "execution_sources",
+    );
+
+    expect(() => decodeSqliteJournalRestoreArchive(resign(poisoned)))
+      .toThrow(/no-ID execution identity.*different asset classes/i);
+  });
+
+  it("rechecks Generic CSV identity namespaces across every restored source kind", async () => {
+    const stableSourceKey = `generic-csv:v1:fingerprint:${"b".repeat(64)}:1`;
+    const database: SqlDatabase = {
+      execute: async () => ({ changes: 0 }),
+      run: async () => ({ changes: 0 }),
+      transaction: async <Result>(operation: () => Promise<Result>) => operation(),
+      close: async () => undefined,
+      query: async <Row extends SqlRow>(statement: string) => {
+        if (statement === "PRAGMA foreign_keys") {
+          return [{ foreign_keys: 1 }] as unknown as readonly Row[];
+        }
+        if (statement === "PRAGMA foreign_key_check") return [];
+        if (statement.includes("FROM execution_sources AS source")) {
+          if (statement.includes("source_kind")) return [];
+          return [
+            {
+              workspace_id: "workspace:primary",
+              account_id: "account:primary",
+              symbol: "SPY",
+              asset_class: "stock",
+              stable_source_key: stableSourceKey,
+            },
+            {
+              workspace_id: "workspace:primary",
+              account_id: "account:primary",
+              symbol: "SPY",
+              asset_class: "etf",
+              stable_source_key: stableSourceKey,
+            },
+          ] as unknown as readonly Row[];
+        }
+        if (statement === "PRAGMA quick_check") {
+          return [{ quick_check: "ok" }] as unknown as readonly Row[];
+        }
+        throw new Error(`Unexpected health query: ${statement}`);
+      },
+    };
+
+    await expect(assertSqliteRestoreDatabaseHealthy(database))
+      .rejects.toThrow(/no-ID execution identity.*different asset classes/i);
   });
 
   it("rejects missing, stale, and gapped immutable review heads", () => {

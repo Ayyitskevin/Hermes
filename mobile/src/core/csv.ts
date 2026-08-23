@@ -69,13 +69,15 @@ export type CsvMappingIssueCode =
 
 export type CsvConfigurationIssueCode =
   | "csv_invalid_time_zone"
-  | "csv_invalid_default_currency";
+  | "csv_invalid_default_currency"
+  | "csv_invalid_default_asset_class";
 
 export type CsvRowIssueCode =
   | "csv_blank_row"
   | "csv_column_count_mismatch"
   | "csv_missing_value"
   | "csv_invalid_symbol"
+  | "csv_invalid_asset_class"
   | "csv_unsupported_instrument"
   | "csv_invalid_side"
   | "csv_invalid_quantity"
@@ -421,6 +423,7 @@ export function validateCsvHeader(header: CsvRecord): CsvHeaderValidation {
 export type CsvImportField =
   | "executionId"
   | "symbol"
+  | "assetClass"
   | "side"
   | "quantity"
   | "price"
@@ -438,6 +441,13 @@ export interface CsvHeaderInference {
 const HEADER_ALIASES: Readonly<Record<CsvImportField, ReadonlySet<string>>> = {
   executionId: new Set(["executionid", "executionidentifier", "execid", "fillid", "transactionid"]),
   symbol: new Set(["symbol", "ticker", "instrument", "security", "contract"]),
+  assetClass: new Set([
+    "assetclass",
+    "assettype",
+    "instrumenttype",
+    "producttype",
+    "securitytype",
+  ]),
   side: new Set(["side", "action", "direction", "buysell", "transactiontype"]),
   quantity: new Set(["quantity", "qty", "shares", "units", "size", "filledquantity"]),
   price: new Set(["price", "fillprice", "executionprice", "averageprice", "avgprice"]),
@@ -467,10 +477,13 @@ function normalizedHeader(value: string): string {
   return value.trim().toLocaleLowerCase("en-US").replace(/[^a-z0-9]+/g, "");
 }
 
-export function inferCsvHeaderMapping(header: CsvRecord): CsvHeaderInference {
+function inferCsvHeaderMappingFromAliases(
+  header: CsvRecord,
+  aliases: Readonly<Partial<Record<CsvImportField, ReadonlySet<string>>>>,
+): CsvHeaderInference {
   const issues: CsvMappingIssue[] = [];
   const candidates = new Map<CsvImportField, number[]>();
-  const fields = Object.keys(HEADER_ALIASES) as CsvImportField[];
+  const fields = Object.keys(aliases) as CsvImportField[];
 
   for (const field of fields) {
     candidates.set(field, []);
@@ -481,7 +494,7 @@ export function inferCsvHeaderMapping(header: CsvRecord): CsvHeaderInference {
     if (normalized.length === 0) {
       return;
     }
-    const field = fields.find((candidate) => HEADER_ALIASES[candidate].has(normalized));
+    const field = fields.find((candidate) => aliases[candidate]?.has(normalized) === true);
     if (field === undefined) {
       issues.push({
         stage: "mapping",
@@ -499,6 +512,7 @@ export function inferCsvHeaderMapping(header: CsvRecord): CsvHeaderInference {
   const mutableMapping: Record<CsvImportField, number | null> = {
     executionId: null,
     symbol: null,
+    assetClass: null,
     side: null,
     quantity: null,
     price: null,
@@ -545,6 +559,21 @@ export function inferCsvHeaderMapping(header: CsvRecord): CsvHeaderInference {
   return { mapping: mutableMapping, issues };
 }
 
+export function inferCsvHeaderMapping(header: CsvRecord): CsvHeaderInference {
+  return inferCsvHeaderMappingFromAliases(header, HEADER_ALIASES);
+}
+
+const LEGACY_HEADER_ALIASES: Readonly<Partial<
+  Record<CsvImportField, ReadonlySet<string>>
+>> = Object.freeze(Object.fromEntries(
+  Object.entries(HEADER_ALIASES).filter(([field]) => field !== "assetClass"),
+));
+
+/** Reconstructs the exact parser-v1 inference that treated class-like headers as unmapped. */
+export function inferLegacyCsvHeaderMapping(header: CsvRecord): CsvHeaderInference {
+  return inferCsvHeaderMappingFromAliases(header, LEGACY_HEADER_ALIASES);
+}
+
 /** Validates a user-selected zero-based mapping before any row is interpreted. */
 export function validateCsvHeaderMapping(
   header: CsvRecord,
@@ -556,6 +585,7 @@ export function validateCsvHeaderMapping(
   const normalized: Record<CsvImportField, number | null> = {
     executionId: null,
     symbol: null,
+    assetClass: null,
     side: null,
     quantity: null,
     price: null,
@@ -634,6 +664,36 @@ export function validateCsvHeaderMapping(
 
 export type ExecutionSide = "buy" | "sell";
 export type PositionEffect = "open" | "close" | "unspecified";
+export type CsvAssetClass = "stock" | "etf";
+
+export const CSV_ASSET_CLASS_CONTRACT_VERSION = "csv-asset-class-v1" as const;
+
+export type AssetClassAliasResult =
+  | { readonly ok: true; readonly assetClass: CsvAssetClass }
+  | { readonly ok: false; readonly message: string };
+
+const ASSET_CLASS_ALIASES: Readonly<Record<string, CsvAssetClass>> = Object.freeze({
+  STOCK: "stock",
+  STOCKS: "stock",
+  STK: "stock",
+  COMMONSTOCK: "stock",
+  COMMONSTOCKS: "stock",
+  ETF: "etf",
+  ETFS: "etf",
+  EXCHANGETRADEDFUND: "etf",
+  EXCHANGETRADEDFUNDS: "etf",
+});
+
+export function parseAssetClassAlias(raw: string): AssetClassAliasResult {
+  const normalized = raw.trim().toLocaleUpperCase("en-US").replace(/[\s_-]+/g, "");
+  const assetClass = ASSET_CLASS_ALIASES[normalized];
+  return assetClass === undefined
+    ? {
+        ok: false,
+        message: "Use STOCK, STK, COMMON STOCK, ETF, or EXCHANGE TRADED FUND.",
+      }
+    : { ok: true, assetClass };
+}
 
 export type SideAliasResult =
   | {
@@ -941,6 +1001,7 @@ export interface CsvExecutionPreview {
   readonly source: CsvLocation;
   readonly executionId: string | null;
   readonly symbol: string;
+  readonly assetClass: CsvAssetClass;
   readonly side: ExecutionSide;
   readonly positionEffect: PositionEffect;
   readonly quantity: CanonicalDecimal;
@@ -953,6 +1014,8 @@ export interface CsvExecutionPreview {
 export interface GenericCsvPreviewOptions {
   /** Used only for source timestamps that do not include a UTC offset. */
   readonly timeZone: string;
+  /** Used when no class column is mapped or a mapped class cell is blank. */
+  readonly defaultAssetClass: CsvAssetClass;
   readonly defaultCurrency?: string;
   readonly limits?: Partial<CsvLimits>;
   /** Explicit zero-based mapping selected by the user; inference remains the default. */
@@ -1088,6 +1151,7 @@ function previewRecord(
   mapping: CsvHeaderMapping,
   timeZone: string,
   defaultCurrency: string,
+  defaultAssetClass: CsvAssetClass,
 ): { readonly row: CsvExecutionPreview | null; readonly issues: readonly CsvRowIssue[] } {
   const issues: CsvRowIssue[] = [];
   if (record.cells.every((cell) => cell.value.trim().length === 0)) {
@@ -1159,6 +1223,20 @@ function previewRecord(
       ));
     }
   }
+  const assetClassCell = cellFor(record, mapping.assetClass);
+  const rawAssetClass = assetClassCell?.value.trim() ?? "";
+  const parsedAssetClass = rawAssetClass.length === 0
+    ? { ok: true as const, assetClass: defaultAssetClass }
+    : parseAssetClassAlias(rawAssetClass);
+  if (!parsedAssetClass.ok) {
+    issues.push(rowIssue(
+      record,
+      "csv_invalid_asset_class",
+      parsedAssetClass.message,
+      "assetClass",
+      assetClassCell,
+    ));
+  }
   const side = sideSource === null ? null : parseSideAlias(sideSource.value);
   if (side !== null && !side.ok) {
     issues.push(rowIssue(record, "csv_invalid_side", side.message, "side", sideSource?.cell));
@@ -1208,6 +1286,7 @@ function previewRecord(
   if (
     hasError
     || symbol === null
+    || !parsedAssetClass.ok
     || !instrumentSupported
     || side === null
     || !side.ok
@@ -1231,6 +1310,7 @@ function previewRecord(
       },
       executionId,
       symbol,
+      assetClass: parsedAssetClass.assetClass,
       side: side.side,
       positionEffect: side.positionEffect,
       quantity,
@@ -1244,9 +1324,10 @@ function previewRecord(
 }
 
 /** Produces a non-mutating import preview. Persistence/commit is intentionally out of scope. */
-export function previewGenericCsvImport(
+function previewGenericCsvImportWithInference(
   input: string,
   options: GenericCsvPreviewOptions,
+  inferMapping: (header: CsvRecord) => CsvHeaderInference,
 ): GenericCsvPreview {
   const document = parseCsvDocument(input, options.limits);
   const issues: CsvPreviewIssue[] = [...document.issues];
@@ -1269,7 +1350,7 @@ export function previewGenericCsvImport(
   const headerValidation = validateCsvHeader(header);
   issues.push(...headerValidation.issues);
   const mappingResult = options.mapping === undefined
-    ? inferCsvHeaderMapping(header)
+    ? inferMapping(header)
     : validateCsvHeaderMapping(header, options.mapping);
   issues.push(...mappingResult.issues);
 
@@ -1291,13 +1372,30 @@ export function previewGenericCsvImport(
       message: "Default currency must be a three-letter ISO-style code.",
     });
   }
+  const defaultAssetClass = options.defaultAssetClass === "stock"
+    || options.defaultAssetClass === "etf"
+    ? options.defaultAssetClass
+    : null;
+  if (defaultAssetClass === null) {
+    issues.push({
+      stage: "configuration",
+      severity: "error",
+      code: "csv_invalid_default_asset_class",
+      message: "Choose Stock or ETF as the fallback asset class before previewing this CSV.",
+    });
+  }
 
   const blockingSetupIssue = issues.some((issue) => issue.severity === "error");
   const rows: CsvExecutionPreview[] = [];
   const dataRecords = document.records.slice(1);
   let rejectedRows = blockingSetupIssue ? dataRecords.length : 0;
   let skippedRows = 0;
-  if (!blockingSetupIssue && timeZone !== null && defaultCurrency !== null) {
+  if (
+    !blockingSetupIssue
+    && timeZone !== null
+    && defaultCurrency !== null
+    && defaultAssetClass !== null
+  ) {
     for (const record of dataRecords) {
       const result = previewRecord(
         record,
@@ -1305,6 +1403,7 @@ export function previewGenericCsvImport(
         mappingResult.mapping,
         timeZone,
         defaultCurrency,
+        defaultAssetClass,
       );
       issues.push(...result.issues);
       if (result.row !== null) {
@@ -1329,4 +1428,24 @@ export function previewGenericCsvImport(
     rejectedRows,
     skippedRows,
   };
+}
+
+/** Produces the current parser-v2 Stock/ETF preview. */
+export function previewGenericCsvImport(
+  input: string,
+  options: GenericCsvPreviewOptions,
+): GenericCsvPreview {
+  return previewGenericCsvImportWithInference(input, options, inferCsvHeaderMapping);
+}
+
+/** Compatibility-only reconstruction used to find exact parser-v1 implicit-Stock receipts. */
+export function previewLegacyImplicitStockCsvImport(
+  input: string,
+  options: Omit<GenericCsvPreviewOptions, "defaultAssetClass">,
+): GenericCsvPreview {
+  return previewGenericCsvImportWithInference(
+    input,
+    { ...options, defaultAssetClass: "stock" },
+    inferLegacyCsvHeaderMapping,
+  );
 }

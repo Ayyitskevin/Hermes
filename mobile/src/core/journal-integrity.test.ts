@@ -44,6 +44,7 @@ function prepareFixture(
     accountName: "Integrity account",
     timeZone: "America/New_York",
     defaultCurrency: "USD",
+    defaultAssetClass: "stock",
     ...overrides,
   });
 }

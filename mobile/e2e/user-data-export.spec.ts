@@ -21,6 +21,7 @@ async function startWithReviewedTrade(page: Page): Promise<void> {
     mimeType: "text/csv",
     buffer: Buffer.from(csv),
   });
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.locator("#import-account").fill("Primary brokerage");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", { name: "Import 2 executions" }).click();
@@ -30,12 +31,12 @@ async function startWithReviewedTrade(page: Page): Promise<void> {
     has: page.getByRole("heading", { name: "AAPL", exact: true }),
   });
   await card.getByRole("button", { name: /Review trade/u }).click();
-  let dialog = page.getByRole("dialog", { name: "AAPL trade review" });
+  let dialog = page.getByRole("dialog", { name: "AAPL trade review · Stock" });
   await dialog.locator("#review-note").fill("First immutable export review.");
   await dialog.getByRole("button", { name: "Save draft" }).click();
 
   await card.getByRole("button", { name: /Edit review/u }).click();
-  dialog = page.getByRole("dialog", { name: "AAPL trade review" });
+  dialog = page.getByRole("dialog", { name: "AAPL trade review · Stock" });
   await dialog.locator("#review-note").fill("Second immutable export review.");
   await dialog.getByRole("button", { name: "Save draft" }).click();
 }

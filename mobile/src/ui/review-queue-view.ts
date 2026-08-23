@@ -39,12 +39,13 @@ function queueTradeCard(
   snapshot: JournalWorkspaceSnapshot,
 ): string {
   const action = trade.reviewStatus === "draft" ? "Continue draft" : "Review";
+  const assetClass = trade.assetClass === "etf" ? "ETF" : "Stock";
   const checkbox = snapshot.provenance === "demo"
     ? ""
-    : `<label class="review-select"><input type="checkbox" data-batch-review-subject value="${escapeHtml(trade.tradeSubjectId)}" /><span class="sr-only">Select ${escapeHtml(trade.symbol)}, ${escapeHtml(trade.sessionLabel)}, for batch tagging</span></label>`;
+    : `<label class="review-select"><input type="checkbox" data-batch-review-subject value="${escapeHtml(trade.tradeSubjectId)}" /><span class="sr-only">Select ${escapeHtml(trade.symbol)} ${assetClass}, ${escapeHtml(trade.sessionLabel)}, for batch tagging</span></label>`;
   return `<article class="card review-queue-item" data-review-queue-trade="${escapeHtml(trade.tradeSubjectId)}">
     ${checkbox}
-    <div><span class="status-chip review-${trade.reviewStatus}">${escapeHtml(trade.reviewStatus)}</span><h4>${escapeHtml(trade.symbol)}</h4><p>${escapeHtml(trade.sessionLabel)} · ${escapeHtml(signedCurrency(trade.resultPnl, snapshot.currencyCode))}</p></div>
+    <div><span class="status-chip review-${trade.reviewStatus}">${escapeHtml(trade.reviewStatus)}</span><h4>${escapeHtml(trade.symbol)} · ${assetClass}</h4><p>${escapeHtml(trade.sessionLabel)} · ${escapeHtml(signedCurrency(trade.resultPnl, snapshot.currencyCode))}</p></div>
     ${reviewTradeAction(trade, action)}
   </article>`;
 }

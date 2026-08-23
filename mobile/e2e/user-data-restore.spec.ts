@@ -73,6 +73,7 @@ async function startWithReviewedTrade(page: Page): Promise<void> {
     mimeType: "text/csv",
     buffer: Buffer.from(csv),
   });
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.locator("#import-account").fill("Primary brokerage");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", { name: "Import 2 executions" }).click();
@@ -80,12 +81,12 @@ async function startWithReviewedTrade(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Trades", exact: true }).click();
   const card = tradeCard(page, "AAPL");
   await card.getByRole("button", { name: /Review trade/u }).click();
-  let dialog = page.getByRole("dialog", { name: "AAPL trade review" });
+  let dialog = page.getByRole("dialog", { name: "AAPL trade review · Stock" });
   await dialog.locator("#review-note").fill("First immutable restore review.");
   await dialog.getByRole("button", { name: "Mark reviewed" }).click();
 
   await card.getByRole("button", { name: /Edit review/u }).click();
-  dialog = page.getByRole("dialog", { name: "AAPL trade review" });
+  dialog = page.getByRole("dialog", { name: "AAPL trade review · Stock" });
   await dialog.locator("#review-note").fill("Second immutable restore review.");
   await dialog.getByRole("button", { name: "Save review changes" }).click();
 }
@@ -212,7 +213,7 @@ test("restores a daily draft offline, continues its immutable history, and resto
     const restoredTrade = tradeCard(page, "AAPL");
     await expect(restoredTrade).toContainText("completed");
     await restoredTrade.getByRole("button", { name: "Edit review" }).click();
-    const restoredReview = page.getByRole("dialog", { name: "AAPL trade review" });
+    const restoredReview = page.getByRole("dialog", { name: "AAPL trade review · Stock" });
     await expect(restoredReview.getByText("REVIEWED · VERSION 2", { exact: true }))
       .toBeVisible();
     await expect(restoredReview.locator("#review-note"))

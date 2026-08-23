@@ -8,6 +8,7 @@ import {
   type ManualExecutionInput,
 } from "../application/prepare-manual-execution";
 import { SessionJournalStore } from "./session-journal-store";
+import { sha256Hex } from "./sqlite/schema";
 
 const IMPORT_A = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
   + "fill-1,AAPL,BUY,1,100,0,USD,2026-07-01T13:30:00Z";
@@ -16,13 +17,18 @@ const IMPORT_B = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp
   + "fill-1,AAPL,BUY,1,100,0,USD,2026-07-01T13:30:00Z\r\n"
   + "fill-2,AAPL,SELL,1,110,0,USD,2026-07-01T14:30:00Z";
 
-function prepared(rawInput: string, sourceName: string) {
+function prepared(
+  rawInput: string,
+  sourceName: string,
+  defaultAssetClass: "stock" | "etf" = "stock",
+) {
   return prepareCsvImport({
     rawInput,
     sourceName,
     accountName: "Primary brokerage",
     timeZone: "America/New_York",
     defaultCurrency: "USD",
+    defaultAssetClass,
   });
 }
 
@@ -139,6 +145,112 @@ describe("browser session journal ownership", () => {
         ?.instrumentId).not.toBe(imported.ledger.executions.find((execution) => (
         execution.id !== manualEtf.executionId
       ))?.instrumentId);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("commits mapped Stock/ETF rows as distinct instruments and rolls them back together", async () => {
+    const store = new SessionJournalStore();
+    const mixedCsv = "Execution ID,Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+      + "stock-spy,SPY,STOCK,BUY,1,500,USD,2026-07-01T13:30:00Z\n"
+      + "etf-spy,SPY,ETF,BUY,1,501,USD,2026-07-01T13:31:00Z";
+    try {
+      const committed = await store.commitCsvImport(prepared(mixedCsv, "mixed.csv", "stock"));
+
+      expect(committed.receipt).toMatchObject({ acceptedRows: 2, executionCount: 2 });
+      expect(committed.ledger.instruments
+        .filter((instrument) => instrument.symbol === "SPY")
+        .map((instrument) => instrument.assetClass)
+        .sort()).toEqual(["etf", "stock"]);
+      expect(new Set(committed.ledger.executions.map((execution) => execution.instrumentId)).size)
+        .toBe(2);
+      expect(committed.ledger.projection.trades).toHaveLength(2);
+
+      const rolledBack = await store.rollbackImport(
+        committed.receipt.id,
+        "Remove the mixed Stock/ETF file",
+      );
+      expect(rolledBack.executions).toEqual([]);
+      expect(rolledBack.projection.trades).toEqual([]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("atomically rejects an external execution ID reclassified across asset classes", async () => {
+    const store = new SessionJournalStore();
+    const stock = "Execution ID,Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+      + "shared-id,SPY,STOCK,BUY,1,500,USD,2026-07-01T13:30:00Z";
+    const etf = stock.replace(",STOCK,", ",ETF,");
+    try {
+      await store.commitCsvImport(prepared(stock, "stock.csv"));
+      const before = await store.exportUserData();
+
+      await expect(store.commitCsvImport(prepared(etf, "etf.csv", "etf")))
+        .rejects.toMatchObject({ conflict: { code: "execution_changed" } });
+
+      const after = await store.exportUserData();
+      expect(after.archive.stateSha256).toBe(before.archive.stateSha256);
+      expect((await store.load()).imports).toHaveLength(1);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("fails closed when the same no-ID fill is reclassified across asset classes", async () => {
+    const store = new SessionJournalStore();
+    const stock = "Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+      + "SPY,STOCK,BUY,1,500,USD,2026-07-01T13:30:00Z";
+    const etf = stock.replace(",STOCK,", ",ETF,");
+    try {
+      await store.commitCsvImport(prepared(stock, "stock-no-id.csv"));
+      const before = await store.exportUserData();
+
+      await expect(store.commitCsvImport(prepared(etf, "etf-no-id.csv", "etf")))
+        .rejects.toMatchObject({
+          conflict: {
+            code: "execution_changed",
+            message: expect.stringMatching(/no-ID execution.*different asset class/i),
+          },
+        });
+
+      const after = await store.exportUserData();
+      expect(after.archive.stateSha256).toBe(before.archive.stateSha256);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("does not confuse an explicit fingerprint-shaped ID with a no-ID identity", async () => {
+    const store = new SessionJournalStore();
+    const noIdEtf = prepared(
+      "Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+        + "SPY,ETF,BUY,1,500,USD,2026-07-01T13:30:00Z",
+      "etf-no-id.csv",
+      "etf",
+    );
+    const row = noIdEtf.preview.rows[0];
+    if (row === undefined) throw new Error("Expected a no-ID ETF fixture.");
+    const fallbackHash = sha256Hex(JSON.stringify({
+      executedAt: row.executedAt,
+      side: row.side,
+      positionEffect: row.positionEffect,
+      quantity: row.quantity,
+      price: row.price,
+    }));
+    const explicitStock = prepared(
+      "Execution ID,Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+        + `fingerprint:${fallbackHash}:1,SPY,STOCK,BUY,1,500,USD,2026-07-01T13:30:00Z`,
+      "stock-explicit-id.csv",
+    );
+    try {
+      await store.commitCsvImport(explicitStock);
+      const committed = await store.commitCsvImport(noIdEtf);
+
+      expect(committed.ledger.executions).toHaveLength(2);
+      expect(committed.ledger.instruments.map((instrument) => instrument.assetClass).sort())
+        .toEqual(["etf", "stock"]);
     } finally {
       await store.close();
     }

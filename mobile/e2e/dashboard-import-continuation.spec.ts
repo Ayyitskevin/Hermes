@@ -27,6 +27,7 @@ async function importClosedSession(
     buffer: Buffer.from(csv),
   });
   await page.locator("#import-account").fill("Primary brokerage");
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await expect(page.getByRole("heading", { name: "Ready to import" })).toBeFocused();
   await page.getByRole("button", { name: "Import 2 executions" }).click();
@@ -369,6 +370,7 @@ test("Dashboard routes a confirmed commit only to receipt recovery", async ({ pa
     buffer: Buffer.from(csv),
   });
   await page.locator("#import-account").fill("Phone broker");
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await expect(page.getByRole("heading", { name: "Ready to import" })).toBeFocused();
   await instrumentNoFileReads(page);

@@ -44,6 +44,7 @@ import type {
   TradeNormalizationResult,
 } from "../core/ledger";
 import { normalizeTrades } from "../core/normalize-trades";
+import { assertGenericCsvNoIdClassIsolation } from "./generic-csv-import-identity";
 import { MOBILE_SCHEMA_MIGRATIONS, sha256Hex } from "./sqlite/schema";
 import { stableTradeSubjectHash } from "./sqlite/trade-subject";
 
@@ -1342,6 +1343,20 @@ function assertPayloadSemantics(
       }
     }
   }
+
+  assertGenericCsvNoIdClassIsolation(allExecutions.flatMap((execution) => {
+    const instrument = instruments.get(execution.instrumentId);
+    if (instrument === undefined) return [];
+    const prefix = `${execution.accountId}:${execution.instrumentId}:fingerprint:`;
+    if (!execution.sourceIdentity.startsWith(prefix)) return [];
+    return [{
+      workspaceId: payload.workspace?.id ?? "",
+      accountId: execution.accountId,
+      symbol: instrument.symbol,
+      assetClass: instrument.assetClass,
+      stableSourceKey: `generic-csv:v1:fingerprint:${execution.sourceIdentity.slice(prefix.length)}`,
+    }];
+  }));
 
   const sequences = allExecutions.map((execution) => BigInt(execution.ledgerSequence));
   const nextSequence = sequences.length === 0

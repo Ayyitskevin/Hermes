@@ -76,18 +76,21 @@ submission-ready product:
   guarded full-document retry. It never opens browser/demo storage as a native
   fallback, never renders raw plugin/database detail, and withholds retry when
   teardown cannot be confirmed.
-- Versioned STRICT SQLite migrations through schema v5 for immutable import
+- Versioned STRICT SQLite migrations through schema v6 for immutable import
   provenance, execution versions, current heads, FIFO projections, fees,
   receipts, rollbacks, durable manual-submission reconciliation, and the Local
   Playbook Library. The v5 migration checksum is
-  `52ab663289a86a97bab754ccacf58b9f111fa87a55c166162d343fb0ae115e52`.
+  `52ab663289a86a97bab754ccacf58b9f111fa87a55c166162d343fb0ae115e52`; the
+  receipt-only v6 generic-CSV asset-class fence checksum is
+  `ea60ad987e0040dc98e81bea629a4adc348a9765f2956f969adb631dda575a0c`.
 - Capacitor configuration that requires SQLCipher-backed storage, plus a native
   adapter that generates a random passphrase and hands it to the pinned SQLite
   plugin's secret API. Native SQLCipher/Keychain operation remains a Mac/iPhone
   gate.
-- An on-device RFC 4180 CSV flow with inference/remapping, exact source text,
-  row-level validation, stale-preview protection, atomic commit, deduplication,
-  and receipt rollback.
+- An on-device RFC 4180 CSV flow with inference/remapping, a mandatory explicit
+  Stock/ETF fallback plus optional per-row asset-class mapping, exact source
+  text, row-level validation, stale-preview protection, atomic commit,
+  deduplication, legacy implicit-Stock replay, and receipt rollback.
 - A two-step manual execution flow with exact decimal validation, IANA/offset
   timestamps, schema-backed submission reconciliation intended for the
   configured native store, immutable manual-source facts, and the same atomic
@@ -113,6 +116,9 @@ submission-ready product:
   never enters performance, Review Session Coverage, Account Review Coverage,
   Direction Mix, Opening Weekday Mix, Plan Check, Setup Breakdown, Mistake
   Patterns, Emotion Patterns, or Tag Patterns analytics.
+- A receipt-only schema v6 compatibility fence for generic CSV parser v2. It
+  changes no table or column shape, preserves every v5 fact, and prevents an
+  older runtime from silently reopening class-aware Stock/ETF import history.
 - Daily Journal Stale-Head Recovery v1 keeps the unsaved form intact after a
   deterministic optimistic conflict, blocks the obsolete save, loads and shows
   the newer local head, and requires separate consent to use it as the base
@@ -517,12 +523,12 @@ submission-ready product:
   in-memory development artifact, not a native backup.
 - A local-only, previewed Slice C-B restore implementation for current
   `hermes-journal-export` v1 files. The native adapter, covered by Linux
-  repository/codec tests, exports `sqlite-table-set` payload v2 for schema v5
+  repository/codec tests, exports `sqlite-table-set` payload v2 for schema v6
   and also accepts the prior schema-v4 native payload v1. The browser development
   runtime exports `browser-session-state` payload v3 and also accepts prior
   browser payload v2. Each legacy decoder verifies the original state, report,
   and summary before migrating to an empty explicit playbook library with null
-  review-definition links. Current native v2/schema-v5 and browser-v3 restores
+  review-definition links. Current native v2/schema-v6 and browser-v3 restores
   preserve full definition/version/rule/head/submission/link history; re-export
   reproduces exact portable state/report digests and summaries. Browser evidence is not native
   recovery evidence. Restore never merges or overwrites an existing journal and
@@ -750,9 +756,9 @@ browser payload v2 and prior schema-v4 native payload v1 only after verifying
 their original digest/report/summary claims, then migrates them without
 guessing legacy playbooks into the explicit library. Attachments, Delete All
 Data, saved scope presets, persistent/report scoping, fuller account and
-vocabulary management, user-authored reflection templates, human-gated
-generic-CSV asset-class semantics, and the remaining report families remain
-Phase 1 work. Native v4→v5 retained-data/interruption migration, playbook
+vocabulary management, user-authored reflection templates, and the remaining
+report families remain Phase 1 work. Native v4→v5 and v5→v6
+retained-data/interruption migration, playbook
 persistence and exact snapshot links, SQLCipher/Keychain, Files restore and
 continued writes, VoiceOver, and small-screen behavior are NOT RUN and still
 require Mac/iPhone evidence.

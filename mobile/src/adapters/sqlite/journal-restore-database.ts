@@ -7,6 +7,7 @@ import type {
   SqlParameters,
   SqlRow,
 } from "../../application/sql-database";
+import { assertGenericCsvNoIdClassIsolation } from "../generic-csv-import-identity";
 import {
   SQLITE_JOURNAL_ARCHIVE_TABLES,
   SQLITE_JOURNAL_ARCHIVE_V5_TABLES,
@@ -717,6 +718,31 @@ export async function assertSqliteRestoreDatabaseHealthy(
   if (violations.length !== 0) {
     throw new Error("The restored journal violates a foreign-key constraint.");
   }
+  const retainedSources = await database.query<SqlRow>(
+    `SELECT source.workspace_id, execution.account_id, instrument.symbol,
+            instrument.asset_class, source.stable_source_key
+       FROM execution_sources AS source
+       JOIN execution_versions AS version ON version.id = source.execution_version_id
+       JOIN executions AS execution ON execution.id = version.execution_id
+       JOIN instruments AS instrument ON instrument.id = execution.instrument_id`,
+  );
+  assertGenericCsvNoIdClassIsolation(retainedSources.map((row) => {
+    const workspaceId = row["workspace_id"];
+    const accountId = row["account_id"];
+    const symbol = row["symbol"];
+    const assetClass = row["asset_class"];
+    const stableSourceKey = row["stable_source_key"];
+    if (
+      typeof workspaceId !== "string"
+      || typeof accountId !== "string"
+      || typeof symbol !== "string"
+      || typeof assetClass !== "string"
+      || typeof stableSourceKey !== "string"
+    ) {
+      throw new Error("The restored journal contains malformed Generic CSV identity evidence.");
+    }
+    return { workspaceId, accountId, symbol, assetClass, stableSourceKey };
+  }));
   const integrity = await database.query<SqlRow>("PRAGMA quick_check");
   const values = integrity[0] === undefined ? [] : Object.values(integrity[0]);
   if (integrity.length !== 1 || values.length !== 1 || values[0] !== "ok") {

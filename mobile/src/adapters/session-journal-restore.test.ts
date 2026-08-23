@@ -7,7 +7,11 @@ import {
   type JournalArchiveUnsigned,
 } from "../application/journal-archive";
 import { JournalRestoreError } from "../application/journal-store";
-import { prepareCsvImport } from "../application/prepare-csv-import";
+import {
+  legacyImplicitStockCsvImportRevision,
+  legacyImplicitStockExecutionPayload,
+  prepareCsvImport,
+} from "../application/prepare-csv-import";
 import { prepareDailyJournalEntry } from "../application/prepare-daily-journal";
 import { preparePlaybookDefinition } from "../application/prepare-playbook-definition";
 import {
@@ -69,7 +73,10 @@ function manual(
   });
 }
 
-function imported(symbol = "MSFT") {
+function imported(
+  symbol = "MSFT",
+  defaultAssetClass: "stock" | "etf" = "stock",
+) {
   return prepareCsvImport({
     rawInput: "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
       + "csv-restore," + symbol + ",BUY,1,200,0,USD,2026-07-01T14:30:00Z",
@@ -77,6 +84,7 @@ function imported(symbol = "MSFT") {
     accountName: "Primary brokerage",
     timeZone: "America/New_York",
     defaultCurrency: "USD",
+    defaultAssetClass,
   });
 }
 
@@ -88,7 +96,7 @@ async function sourceArchive(): Promise<{
   let nowMs = 10_000;
   const store = new SessionJournalStore({ nowMs: () => nowMs++ });
   await store.commitManualExecution(manual("a", "AAPL", "92233720368547758.07"));
-  const importCommand = imported();
+  const importCommand = imported("SPY", "etf");
   const receipt = await store.commitCsvImport(importCommand);
   await store.rollbackImport(receipt.receipt.id, "Retain inactive restore history");
   await store.commitCsvImport(importCommand);
@@ -202,6 +210,7 @@ async function mixedAccountReviewCoverageArchive(): Promise<{
     accountName: "Retained archive",
     timeZone: "America/New_York",
     defaultCurrency: "USD",
+    defaultAssetClass: "stock",
   }));
   await store.rollbackImport(retained.receipt.id, "Retain an empty account");
 
@@ -735,6 +744,10 @@ describe("browser session user-data restore", () => {
         expect.objectContaining({ rolledBackAtUs: expect.any(String) }),
         expect.objectContaining({ rolledBackAtUs: null }),
       ]));
+      expect(committed.ledger.instruments).toContainEqual(expect.objectContaining({
+        symbol: "SPY",
+        assetClass: "etf",
+      }));
 
       const retry = await destination.commitUserDataRestore(prepared);
       expect(retry.outcome).toBe("already-restored");
@@ -745,6 +758,80 @@ describe("browser session user-data restore", () => {
         .toBe("already-restored");
     } finally {
       await source.store.close();
+      await destination.close();
+    }
+  });
+
+  it("replays restored pre-contract implicit-Stock receipt and execution identities", async () => {
+    const source = new SessionJournalStore({ nowMs: () => 40_000 });
+    const destination = new SessionJournalStore({ nowMs: () => 50_000 });
+    const command = prepareCsvImport({
+      rawInput: "Execution ID,Symbol,Asset Class,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+        + "csv-restore,AAPL,STOCK,BUY,1,200,0,USD,2026-07-01T14:30:00Z",
+      sourceName: "restore.csv",
+      accountName: "Primary brokerage",
+      timeZone: "America/New_York",
+      defaultCurrency: "USD",
+      defaultAssetClass: "stock",
+    });
+    try {
+      const original = await source.commitCsvImport(command);
+      const artifact = await source.exportUserData();
+      const payload = structuredClone(
+        artifact.archive.payload.data,
+      ) as unknown as SessionJournalPayload;
+      const legacyRevision = legacyImplicitStockCsvImportRevision(command);
+      const row = command.preview.rows[0];
+      if (legacyRevision === null || row === undefined) {
+        throw new Error("Expected an implicit-Stock legacy fixture.");
+      }
+      const legacyExecutionPayload = legacyImplicitStockExecutionPayload(row);
+      if (legacyExecutionPayload === null) throw new Error("Expected a legacy row payload.");
+      const legacyPayload: SessionJournalPayload = {
+        ...payload,
+        activeExecutions: payload.activeExecutions.map((execution) => ({
+          ...execution,
+          payloadHash: sha256Hex(JSON.stringify(legacyExecutionPayload)),
+        })),
+        receiptByRevision: [[legacyRevision, original.receipt.id]],
+      };
+      const legacyLedger = sessionJournalLedgerFromPayload(legacyPayload);
+      const contents = rebuild(artifact.archive, {
+        payload: {
+          ...artifact.archive.payload,
+          data: legacyPayload as unknown as JournalArchiveJson,
+        },
+        summary: sessionJournalSummary(legacyPayload, legacyLedger),
+        stateSha256: sessionJournalStateSha256(legacyPayload),
+        reportSha256: sessionJournalReportSha256(legacyLedger),
+      });
+
+      await destination.commitUserDataRestore(
+        await destination.prepareUserDataRestore(contents),
+      );
+      const exactRetry = await destination.commitCsvImport(command);
+      expect(exactRetry).toMatchObject({
+        outcome: "duplicate",
+        receipt: { id: original.receipt.id },
+      });
+
+      const overlap = prepareCsvImport({
+        rawInput: "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp,Note\r\n"
+          + "csv-restore,AAPL,BUY,1,200,0,USD,2026-07-01T14:30:00Z,same fill",
+        sourceName: "legacy-overlap.csv",
+        accountName: "Primary brokerage",
+        timeZone: "America/New_York",
+        defaultCurrency: "USD",
+        defaultAssetClass: "stock",
+      });
+      const overlapResult = await destination.commitCsvImport(overlap);
+      expect(overlapResult).toMatchObject({
+        outcome: "committed",
+        receipt: { executionCount: 0, warningCount: 2 },
+      });
+      expect(overlapResult.ledger.executions).toHaveLength(1);
+    } finally {
+      await source.close();
       await destination.close();
     }
   });
@@ -863,6 +950,99 @@ describe("browser session user-data restore", () => {
     }
   });
 
+  it.each(["active-active", "active-inactive", "inactive-inactive"] as const)(
+    "rejects %s cross-class no-ID identities from a re-signed browser archive",
+    async (placement) => {
+      const source = new SessionJournalStore();
+      const destination = new SessionJournalStore();
+      try {
+        await source.commitCsvImport(prepareCsvImport({
+          rawInput: "Symbol,Asset Class,Side,Quantity,Price,Currency,Timestamp\n"
+            + "SPY,STOCK,BUY,1,500,USD,2026-07-01T14:30:00Z",
+          sourceName: "stock-no-id.csv",
+          accountName: "Primary brokerage",
+          timeZone: "America/New_York",
+          defaultCurrency: "USD",
+          defaultAssetClass: "stock",
+        }));
+        const artifact = await source.exportUserData();
+        const payload = structuredClone(
+          artifact.archive.payload.data,
+        ) as unknown as SessionJournalPayload;
+        const stockInstrument = payload.instruments.find((instrument) => (
+          instrument.symbol === "SPY" && instrument.assetClass === "stock"
+        ));
+        const stockExecution = payload.activeExecutions[0];
+        if (stockInstrument === undefined || stockExecution === undefined) {
+          throw new Error("Expected a Stock no-ID restore fixture.");
+        }
+        const marker = ":fingerprint:";
+        const markerIndex = stockExecution.sourceIdentity.indexOf(marker);
+        if (markerIndex < 0) throw new Error("Expected a fingerprint source identity.");
+        const etfInstrument = {
+          ...stockInstrument,
+          id: "session-instrument:cross-class-etf",
+          assetClass: "etf" as const,
+        };
+        const etfSourceIdentity = `${stockExecution.accountId}:${etfInstrument.id}`
+          + stockExecution.sourceIdentity.slice(markerIndex);
+        const etfExecution = {
+          ...stockExecution,
+          id: "session-execution:cross-class-etf",
+          instrumentId: etfInstrument.id,
+          ledgerSequence: String(BigInt(stockExecution.ledgerSequence) + 1n),
+          sourceIdentity: etfSourceIdentity,
+          payloadHash: "f".repeat(64),
+        };
+        const inactiveStock = { ...stockExecution, receiptIds: [] };
+        const inactiveEtf = { ...etfExecution, receiptIds: [] };
+        const inactiveExecutions: readonly (readonly [string, typeof inactiveStock])[] =
+          placement === "active-active"
+            ? []
+            : placement === "active-inactive"
+              ? [[etfSourceIdentity, inactiveEtf] as const]
+              : [
+                  [inactiveStock.sourceIdentity, inactiveStock] as const,
+                  [etfSourceIdentity, inactiveEtf] as const,
+                ].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+        const poisoned: SessionJournalPayload = {
+          ...payload,
+          instruments: [...payload.instruments, etfInstrument]
+            .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+          activeExecutions: placement === "active-active"
+            ? [stockExecution, etfExecution]
+              .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+            : placement === "active-inactive" ? [stockExecution] : [],
+          inactiveExecutions,
+          counters: {
+            ...payload.counters,
+            nextExecutionSequence: String(BigInt(etfExecution.ledgerSequence) + 1n),
+          },
+        };
+        const ledger = sessionJournalLedgerFromPayload(poisoned);
+        const contents = rebuild(artifact.archive, {
+          payload: {
+            ...artifact.archive.payload,
+            data: poisoned as unknown as JournalArchiveJson,
+          },
+          summary: sessionJournalSummary(poisoned, ledger),
+          stateSha256: sessionJournalStateSha256(poisoned),
+          reportSha256: sessionJournalReportSha256(ledger),
+        });
+
+        await expect(destination.prepareUserDataRestore(contents)).rejects.toMatchObject({
+          conflict: {
+            code: "invalid_payload",
+            message: expect.stringMatching(/no-ID execution identity.*different asset classes/i),
+          },
+        });
+      } finally {
+        await source.close();
+        await destination.close();
+      }
+    },
+  );
+
   it("rejects cross-runtime payloads, deep shape tampering, and false digest claims", async () => {
     const source = await sourceArchive();
     const destination = new SessionJournalStore();
@@ -875,12 +1055,14 @@ describe("browser session user-data restore", () => {
         "unsupported_payload",
       );
 
+      // Version 2 is a supported legacy payload, but a current-state archive
+      // relabeled as v2 must fail its pinned schema-v4 compatibility window.
       const legacyBrowser = rebuild(source.archive, {
-        payload: { ...source.archive.payload, version: 1 },
+        payload: { ...source.archive.payload, version: 2 },
       });
       await expectRestoreCode(
         destination.prepareUserDataRestore(legacyBrowser),
-        "unsupported_payload",
+        "incompatible_schema",
       );
 
       const data = source.archive.payload.data as unknown as Record<string, JournalArchiveJson>;

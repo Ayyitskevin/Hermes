@@ -124,7 +124,19 @@ and an App Store disclosure.
   Type; also verify sticky-chrome positioning at a wider layout.
 - Import a two-fill CSV, confirm the preview/mapping/receipt, force quit, relaunch,
   and reconcile the closed-trade P&L including both fees.
+- Select a CSV without choosing a fallback asset class. Confirm Preview focuses
+  the required Stock/ETF control, announces the error, and writes nothing.
+- Import one mixed file with an explicit class column, at least one Stock row,
+  one ETF row, one blank class cell, and distinct execution IDs for any
+  same-symbol cross-class fills. Confirm preview labels every resolved class,
+  the blank uses the selected fallback, proven-distinct Stock/ETF instruments
+  remain distinct, and relaunch/export/restore retain those classes.
+- Put an unsupported class such as OPTION in a mapped row. Confirm the entire
+  batch stays non-committable with exact row/column evidence.
 - Re-import the same file and confirm no duplicate execution or performance.
+- From retained pre-contract data, re-import an active implicit-Stock parser-v1
+  file and an overlapping export of the same execution. Confirm the original
+  receipt is returned for the exact retry and the execution is not duplicated.
 - From one active local receipt, open **Review linked trades** and record that
   the visible source/accepted/rejected/skipped/new-or-restored/already-present/
   warning equations match SQLite. Confirm one accepted-row occurrence identity
@@ -224,15 +236,21 @@ and an App Store disclosure.
   reads/writes begin only after schema v4 is fully acknowledged.
 - Repeat from a retained schema-v4 database while interrupting v4-to-v5 at the
   statement/user-version boundary. Relaunch and confirm all execution, review,
-  and Daily Journal history remains exact, the checksum-pinned migration receipt
-  replays safely, exactly five playbook-library tables exist, and library/read/
-  review-link writes begin only after schema v5 is fully acknowledged.
+  and Daily Journal history remains exact, the checksum-pinned migration
+  receipts replay safely, exactly five playbook-library tables exist, library/
+  read/review-link writes begin only after schema v5 is fully acknowledged, and
+  class-aware import reads/writes begin only after the receipt-only schema v6
+  fence is fully acknowledged.
 - Exercise a daylight-saving gap and repeated clock hour. The gap must fail;
   the repeated hour must require the explicit UTC-offset field and save the
   intended instant.
 - Reuse the same external execution ID with a changed symbol or price and
   confirm the entire batch is rejected without partial state. A generic no-ID
   export cannot prove that a changed row is a correction.
+- Reuse an external ID with Stock changed to ETF, then repeat with the exact
+  same no-ID fill under the other class. Both attempts must reject atomically;
+  import facts, receipt ordinals, projections, and prior instruments must remain
+  unchanged.
 - Roll back the receipt; confirm projections disappear while the source rows,
   receipt, and rollback audit remain.
 - Combine a manual opening fill with an imported closing fill, roll back the

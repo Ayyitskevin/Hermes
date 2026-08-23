@@ -65,7 +65,13 @@ import {
   decodeSqliteJournalRestoreArchive,
   type DecodedSqliteJournalRestoreArchive,
 } from "./journal-restore";
-import { verifyPreparedCsvImport } from "../../application/prepare-csv-import";
+import {
+  csvExecutionPayload,
+  csvImportMappingMetadata,
+  legacyImplicitStockCsvImportMappingMetadata,
+  legacyImplicitStockExecutionPayload,
+  verifyPreparedCsvImport,
+} from "../../application/prepare-csv-import";
 import {
   type PreparedTradeReview,
   tradeReviewBatchRevision,
@@ -94,7 +100,8 @@ import { stableTradeSubjectHash } from "./trade-subject";
 
 const WORKSPACE_ID = "workspace:primary";
 const PARSER_ID = "generic-csv";
-const PARSER_VERSION = 1;
+const PARSER_VERSION = 2;
+const EXECUTION_IDENTITY_VERSION = 1;
 
 export interface JournalStoreRuntime {
   nowMs(): number;
@@ -954,7 +961,7 @@ export class SqliteJournalStore implements JournalStore {
       });
     }
 
-    const currency = command.defaultCurrency;
+    const currency = verified.defaultCurrency;
     const minorUnit = currencyMinorUnit(currency);
     if (minorUnit === null) {
       throw new JournalImportError({
@@ -965,46 +972,53 @@ export class SqliteJournalStore implements JournalStore {
 
     const transactionResult = await this.database.transaction(async () => {
       const nowMs = this.runtime.nowMs();
-      await this.ensureWorkspace(command, currency, minorUnit, nowMs);
-      const accountId = await this.ensureAccount(command.accountName, currency, nowMs);
-      const inputHash = sha256Hex(command.rawInput);
-      const mappingJson = canonicalJson({
-        columns: command.mapping ?? {},
-        timeZone: command.timeZone,
-        defaultCurrency: command.defaultCurrency,
-      });
+      await this.ensureWorkspace(verified, currency, minorUnit, nowMs);
+      const accountId = await this.ensureAccount(verified.accountName, currency, nowMs);
+      const inputHash = sha256Hex(verified.rawInput);
+      const mappingJson = canonicalJson(csvImportMappingMetadata(verified));
       const mappingHash = sha256Hex(mappingJson);
-      const duplicate = await this.database.query<SqlRow>(
-        `SELECT receipt.id AS receipt_id
-           FROM import_batches AS batch
-           JOIN import_receipts AS receipt ON receipt.batch_id = batch.id
-           LEFT JOIN import_rollbacks AS rollback ON rollback.import_receipt_id = receipt.id
-          WHERE batch.workspace_id = ?
-            AND batch.account_id = ?
-            AND batch.source_name = ?
-            AND batch.input_sha256 = ?
-            AND batch.parser_id = ?
-            AND batch.parser_version = ?
-            AND batch.mapping_sha256 = ?
-            AND receipt.outcome = 'committed'
-            AND rollback.id IS NULL
-          ORDER BY receipt.recorded_at_ms DESC, receipt.id DESC`,
-        [
-          WORKSPACE_ID,
-          accountId,
-          command.sourceName,
-          inputHash,
-          PARSER_ID,
-          PARSER_VERSION,
-          mappingHash,
-        ],
-      );
-      if (duplicate.length > 1) {
-        throw new Error("Multiple active receipts match one exact CSV import revision.");
+      const findActiveReceipt = async (
+        parserVersion: number,
+        candidateMappingHash: string,
+      ): Promise<string | null> => {
+        const rows = await this.database.query<SqlRow>(
+          `SELECT receipt.id AS receipt_id
+             FROM import_batches AS batch
+             JOIN import_receipts AS receipt ON receipt.batch_id = batch.id
+             LEFT JOIN import_rollbacks AS rollback ON rollback.import_receipt_id = receipt.id
+            WHERE batch.workspace_id = ?
+              AND batch.account_id = ?
+              AND batch.source_name = ?
+              AND batch.input_sha256 = ?
+              AND batch.parser_id = ?
+              AND batch.parser_version = ?
+              AND batch.mapping_sha256 = ?
+              AND receipt.outcome = 'committed'
+              AND rollback.id IS NULL
+            ORDER BY receipt.recorded_at_ms DESC, receipt.id DESC`,
+          [
+            WORKSPACE_ID,
+            accountId,
+            command.sourceName,
+            inputHash,
+            PARSER_ID,
+            parserVersion,
+            candidateMappingHash,
+          ],
+        );
+        if (rows.length > 1) {
+          throw new Error("Multiple active receipts match one exact CSV import revision.");
+        }
+        return rows[0] === undefined ? null : requireText(rows[0], "receipt_id");
+      };
+      let duplicateReceiptId = await findActiveReceipt(PARSER_VERSION, mappingHash);
+      const legacyMapping = legacyImplicitStockCsvImportMappingMetadata(verified);
+      if (duplicateReceiptId === null && legacyMapping !== null) {
+        duplicateReceiptId = await findActiveReceipt(
+          1,
+          sha256Hex(canonicalJson(legacyMapping)),
+        );
       }
-      const duplicateReceiptId = duplicate[0] === undefined
-        ? null
-        : requireText(duplicate[0], "receipt_id");
       if (duplicateReceiptId !== null) {
         return { outcome: "duplicate" as const, receiptId: duplicateReceiptId };
       }
@@ -1019,7 +1033,7 @@ export class SqliteJournalStore implements JournalStore {
           batchId,
           WORKSPACE_ID,
           accountId,
-          command.sourceName,
+          verified.sourceName,
           PARSER_ID,
           PARSER_VERSION,
           inputHash,
@@ -1078,7 +1092,12 @@ export class SqliteJournalStore implements JournalStore {
       let nextExecutionSequence = await this.nextExecutionSequenceStart();
       const fallbackOccurrences = new Map<string, number>();
       for (const row of preview.rows) {
-        const instrumentId = await this.ensureInstrument(row.symbol, currency, "stock", nowMs);
+        const instrumentId = await this.ensureInstrument(
+          row.symbol,
+          currency,
+          row.assetClass,
+          nowMs,
+        );
         const sourceRowId = sourceIdByRow.get(row.source.logicalRow);
         if (sourceRowId === undefined) throw new Error("A preview row lost its immutable source record.");
         const fallbackIdentity = canonicalJson({
@@ -1093,8 +1112,32 @@ export class SqliteJournalStore implements JournalStore {
         const fallbackOrdinal = (fallbackOccurrences.get(occurrenceKey) ?? 0) + 1;
         fallbackOccurrences.set(occurrenceKey, fallbackOrdinal);
         const stableSourceKey = row.executionId === null
-          ? `${PARSER_ID}:v${PARSER_VERSION}:fingerprint:${fallbackHash}:${fallbackOrdinal}`
-          : `${PARSER_ID}:v${PARSER_VERSION}:external:${row.executionId}`;
+          ? `${PARSER_ID}:v${EXECUTION_IDENTITY_VERSION}:fingerprint:${fallbackHash}:${fallbackOrdinal}`
+          : `${PARSER_ID}:v${EXECUTION_IDENTITY_VERSION}:external:${row.executionId}`;
+        if (row.executionId === null) {
+          const crossClassExecution = await this.database.query<SqlRow>(
+            `SELECT execution.id AS execution_id
+               FROM executions AS execution
+               JOIN instruments AS instrument ON instrument.id = execution.instrument_id
+               JOIN execution_versions AS version ON version.execution_id = execution.id
+               JOIN execution_sources AS source
+                 ON source.execution_version_id = version.id
+              WHERE execution.workspace_id = ?
+                AND execution.account_id = ?
+                AND instrument.symbol = ?
+                AND instrument.asset_class <> ?
+                AND source.source_kind = 'import'
+                AND source.stable_source_key = ?
+              LIMIT 1`,
+            [WORKSPACE_ID, accountId, row.symbol, row.assetClass, stableSourceKey],
+          );
+          if (crossClassExecution[0] !== undefined) {
+            throw new JournalImportError({
+              code: "execution_changed",
+              message: `Row ${row.source.logicalRow} matches a no-ID execution recorded under a different asset class.`,
+            });
+          }
+        }
         const identityHash = sha256Hex(canonicalJson(row.executionId === null
           ? { workspaceId: WORKSPACE_ID, accountId, instrumentId, stableSourceKey }
           : {
@@ -1103,21 +1146,16 @@ export class SqliteJournalStore implements JournalStore {
               parserId: PARSER_ID,
               externalExecutionId: row.executionId,
             }));
-        const payload = canonicalJson({
-          executionId: row.executionId,
-          symbol: row.symbol,
-          side: row.side,
-          positionEffect: row.positionEffect,
-          quantity: row.quantity,
-          price: row.price,
-          fee: row.fee,
-          currency: row.currency,
-          executedAt: row.executedAt,
-        });
+        const payload = canonicalJson(csvExecutionPayload(row));
         const payloadHash = sha256Hex(payload);
+        const legacyPayload = legacyImplicitStockExecutionPayload(row);
+        const legacyPayloadHash = legacyPayload === null
+          ? null
+          : sha256Hex(canonicalJson(legacyPayload));
         const existing = await this.database.query<SqlRow>(
           `SELECT execution.id AS execution_id, version.id AS current_version_id,
                   version.is_void, version.version_number,
+                  instrument.asset_class,
                   CAST(execution.ledger_sequence AS TEXT) AS current_ledger_sequence_text,
                   (
                     SELECT source.source_payload_sha256
@@ -1131,6 +1169,7 @@ export class SqliteJournalStore implements JournalStore {
              FROM executions AS execution
              JOIN execution_heads AS head ON head.execution_id = execution.id
              JOIN execution_versions AS version ON version.id = head.execution_version_id
+             JOIN instruments AS instrument ON instrument.id = execution.instrument_id
             WHERE execution.workspace_id = ? AND execution.identity_sha256 = ?
             LIMIT 1`,
           [WORKSPACE_ID, identityHash],
@@ -1139,7 +1178,14 @@ export class SqliteJournalStore implements JournalStore {
         let versionNumber = 1;
         let ledgerSequence: string;
         if (existing[0] !== undefined) {
-          if (requireText(existing[0], "source_payload_sha256") !== payloadHash) {
+          const storedPayloadHash = requireText(existing[0], "source_payload_sha256");
+          const payloadMatches = storedPayloadHash === payloadHash
+            || (
+              legacyPayloadHash !== null
+              && storedPayloadHash === legacyPayloadHash
+              && requireText(existing[0], "asset_class") === "stock"
+            );
+          if (!payloadMatches) {
             throw new JournalImportError({
               code: "execution_changed",
               message: `Row ${row.source.logicalRow} has the same source identity as an existing execution but different values.`,

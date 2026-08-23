@@ -1,6 +1,6 @@
 # Hermes Journal iOS product roadmap
 
-Status: active delivery roadmap · updated 2026-07-25
+Status: active delivery roadmap · updated 2026-08-22
 
 The authoritative product, audience, stack, pricing, and validation decisions
 live in [the product blueprint](PRODUCT_BLUEPRINT.md). This document tracks the
@@ -46,7 +46,7 @@ under the provisional identifier until that gate is cleared.
   at the proposed $9.99 price; real-time integrations, licensed data, hosted
   sync, and recurring AI
   have continuing costs.
-- **5/10 current readiness**: the execution ledger, generic CSV loop, manual
+- **5/10 current readiness**: the execution ledger, generic Stock/ETF CSV loop, manual
   capture, versioned trade review, Durable Daily Journal v1, Trade Browser
   Scope v1, Structured Trades Facets v1, Dynamic Review Facets v1, Reports
   Navigator v1, Report Trade Continuation v1, Mistake Patterns v1, Emotion
@@ -88,7 +88,7 @@ before launch; maintenance and support still need a unit-economics gate.
 
 | Layer | Hermes Journal commitment |
 |---|---|
-| Proposed one-time paid Core | Local accounts; stock/ETF executions and partial exits; quantity, price, fees, commissions, currency P&L; versioned percent/risk bases before percent return or R is shown; manual entry; generic stock CSV import with preview/deduplication/rollback; trades and calendar; daily/trade notes and screenshots; setup/mistake/emotion tags; playbooks and rules; filters; core performance reports; versioned export/restore/delete-all-data; position sizing |
+| Proposed one-time paid Core | Local accounts; stock/ETF executions and partial exits; quantity, price, fees, commissions, currency P&L; versioned percent/risk bases before percent return or R is shown; manual entry; generic Stock/ETF CSV import with explicit mapped/fallback class, preview/deduplication/rollback; trades and calendar; daily/trade notes and screenshots; setup/mistake/emotion tags; playbooks and rules; filters; core performance reports; versioned export/restore/delete-all-data; position sizing |
 | Local post-launch depth | Prioritized broker CSV parser packs; options/futures contracts; MAE/MFE and exit efficiency when data supports them; journal templates; richer comparison reports; PDF/share summaries; user-supplied price-file analysis; optional local or bring-your-own-key assistance |
 | Not included without a new approved model | Developer-funded real-time sync across hundreds of brokers; hosted multi-device storage; licensed tick/Level II history; turnkey cloud replay/backtesting; recurring AI credits; mentor communities; prop-firm monitoring; high-touch managed support |
 
@@ -200,6 +200,10 @@ observed plugin/device behavior:
 - Generic RFC 4180 CSV selection, mapping/remapping, exact raw-row provenance,
   explicit limits, IANA-zone parsing, DST gap/fold rejection, and exact decimal
   validation entirely on device.
+- Generic CSV asset-class contract v1 requires a visible Stock/ETF fallback,
+  permits an optional per-row class column for mixed files, rejects unsupported
+  classes for the whole batch, records class in preview/provenance/payloads,
+  and preserves pre-contract implicit-Stock receipt and execution replay.
 - Stale-preview protection, single-workspace currency enforcement, idempotent
   active duplicate files, same-source changed-payload conflicts, per-account
   receipt attribution, immutable import-occurrence coverage, atomic commit, and
@@ -277,6 +281,9 @@ observed plugin/device behavior:
   refresh only. Chromium proves offline focus containment, generic copy,
   320px/200% reflow, no form reread/new ID, immutable history, and no external
   request. Native bridge/lifecycle acceptance remains open.
+- SQLite v6 is a receipt-only generic-CSV parser-v2 compatibility fence. It
+  preserves the v5 table/column shape and retained data while preventing an
+  older runtime from silently reinterpreting class-aware import history.
 - Exact, versioned result-R and stock/ETF percent-return definitions with pinned
   rounding, inspectable numerator/denominator evidence, partial-exit labeling,
   incompatible-input null reasons, and fee/short/repeating-ratio fixtures.
@@ -291,7 +298,7 @@ observed plugin/device behavior:
   a separate Core increment outside the preserved 38 Slice D / 32 derived-only /
   six write-capable counters. User-authored reflection templates remain open.
 - Slice C-B user-owned data v1 keeps the outer `hermes-journal-export` envelope
-  at v1. Current native export is `sqlite-table-set` payload v2 for schema v5
+  at v1. Current native export is `sqlite-table-set` payload v2 for schema v6
   with 40 tables and 314 ordered columns; current browser development export is
   `browser-session-state` payload v3. Both include complete playbook definition/
   version/rule/head/submission/link history. Trial restore and commit recompute
@@ -301,7 +308,7 @@ observed plugin/device behavior:
 - Restore also accepts prior schema-v4 native payload v1 and browser payload v2,
   but only after verifying their original state, report, and summary claims.
   Migration creates an empty explicit library and null review-definition links;
-  it never promotes legacy text. Current v2/schema-v5 and browser-v3 round trips
+  it never promotes legacy text. Current v2/schema-v6 and browser-v3 round trips
   preserve full history, continued immutable writes, and exact re-export.
 - Browser development remains non-native evidence. The local UI is absent in
   demo, blocks nonempty journals, requires verified preview and confirmation,
@@ -316,7 +323,8 @@ observed plugin/device behavior:
   WKWebView/lifecycle, low-storage, near-limit-memory, SQLCipher/Keychain,
   VoiceOver, Dynamic Type, and physical-device behavior are NOT RUN. Delete All
   Data is unavailable. Browser v1 and pre-v4 native table sets are unsupported;
-  on-device v4→v5 retained-data/interruption proof remains a Mac/iPhone gate.
+  on-device v4→v5 and v5→v6 retained-data/interruption proof remains a
+  Mac/iPhone gate.
 - The first governed insight slice is local and derived-only: Plan Check uses
   current projections and current completed review heads to reconcile exact
   followed/broken cash cohorts, accepts only replay-matching `result-r-v1`
@@ -901,9 +909,9 @@ Still required in Phase 1:
   optional persistent/report scope, fuller account and vocabulary management,
   user-authored reflection templates, and the remaining reconciled report
   families. Stable-ID Playbook CRUD itself is delivered.
-- Add a human-gated generic-CSV asset-class contract before claiming ETF/
-  options/futures/crypto file coverage; the current generic CSV adapter
-  intentionally records rows as stock.
+- Add prioritized broker parser packs and reconciliation fixtures. Generic CSV
+  supports Stock/ETF only; options, futures, forex, and crypto remain outside
+  file coverage until their contract-specific adapters exist.
 - Prove native export and restore Files/share/cancel/save/reopen behavior on a
   Mac and iPhone, including empty-state preview rollback, atomic commit, exact
   response-loss retry, asynchronous file replacement, continued Daily Journal
@@ -1014,12 +1022,20 @@ historical tally. Schema v5 adds exactly five durable tables for stable IDs,
 immutable lifecycle versions, ordered rules, deterministic heads, and exact
 review-definition snapshots; checksum
 `52ab663289a86a97bab754ccacf58b9f111fa87a55c166162d343fb0ae115e52`.
-The native archive payload is v2 and the browser payload is v3. Legacy native
-v1/schema v4 and browser v2 restore only after original state/report/summary
-verification, then migrate with an empty library and null links. Current restore
+The native archive payload is v2 (now pinned to schema v6) and the browser
+payload is v3. Legacy native v1/schema v4 and browser v2 restore only after
+original state/report/summary verification, then migrate with an empty library
+and null links; the legacy migration-baseline upgrade appends both the v5 and
+v6 receipts. Current restore
 preserves full history, continued writes, and exact re-export. Explicit Apply
 stores the selected revision; ad hoc text stays null-linked and legacy names are
 never guessed. User-authored reflection templates remain open.
+
+Generic CSV Asset Class v1 delivers explicit Stock/ETF import classification
+with parser v2, a mandatory visible fallback plus one optional mapped class
+column, class-aware no-ID identity isolation, and the receipt-only schema-v6
+downgrade fence; checksum
+`ea60ad987e0040dc98e81bea629a4adc348a9765f2956f969adb631dda575a0c`.
 
 Startup Recovery v1 and the Linux-to-Mac evidence boundary harden application
 initialization and CI handoff without changing a schema, migration, financial
@@ -1033,8 +1049,8 @@ schema or strengthening any native claim. Atomic batch ambiguous recovery
 remains a human-gated HIGH pending a durable batch-receipt design; the narrower
 Batch Tag Known-Commit Refresh-Only Recovery v1 now prevents resolved saves
 from being submitted again after redraw failure.
-Native v4→v5 retained-data/interruption migration, playbook history and exact
-review-link persistence, SQLCipher/Keychain, Files, WKWebView/lifecycle,
+Native v4→v5 and v5→v6 retained-data/interruption migration, playbook history
+and exact review-link persistence, SQLCipher/Keychain, Files, WKWebView/lifecycle,
 VoiceOver, Dynamic Type, physical-device and restore acceptance, verified
 Delete All Data, account CRUD/broker identity, user-authored reflection
 templates, financial account comparisons, remaining report families, and later

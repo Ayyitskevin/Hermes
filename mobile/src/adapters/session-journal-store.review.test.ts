@@ -556,6 +556,7 @@ describe("browser session trade reviews", () => {
       accountName: "Primary brokerage",
       timeZone: "America/New_York",
       defaultCurrency: "USD",
+      defaultAssetClass: "stock",
     });
     try {
       const firstImport = await replacementStore.commitCsvImport(openingCsv("original-open"));

@@ -35,6 +35,7 @@ import {
   RESULT_R_METRIC_VERSION,
   type TradeReviewRuleOutcome,
 } from "../../application/prepare-trade-review";
+import { assertGenericCsvNoIdClassIsolation } from "../generic-csv-import-identity";
 
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const IDENTIFIER_PATTERN = /^[a-z][a-z0-9_]*$/;
@@ -400,20 +401,22 @@ function upgradeLegacyMigrationTable(
   tables: readonly SqliteArchiveTable[],
 ): readonly SqliteArchiveTable[] {
   const table = tables[0];
-  const migration = MOBILE_SCHEMA_MIGRATIONS.find(
-    (candidate) => candidate.toVersion === LEGACY_SCHEMA_USER_VERSION + 1,
+  const migrations = MOBILE_SCHEMA_MIGRATIONS.filter(
+    (candidate) => candidate.toVersion > LEGACY_SCHEMA_USER_VERSION,
   );
-  if (table === undefined || table.name !== "schema_migrations" || migration === undefined) {
+  if (table === undefined || table.name !== "schema_migrations" || migrations.length === 0) {
     throw new Error("SQLite restore cannot upgrade the legacy migration baseline.");
   }
-  const migrationRow = Object.freeze(table.columns.map((column): string | null => {
-    if (column.name === "version") return String(migration.toVersion);
-    if (column.name === "name") return migration.name;
-    if (column.name === "checksum_sha256") return migration.checksumSha256;
-    if (column.name === "applied_at_ms") return "0";
-    throw new Error("SQLite restore migration table has an unsupported column.");
-  }));
-  const rows = Object.freeze([...table.rows, migrationRow].sort((left, right) => {
+  const migrationRows = migrations.map((migration) => Object.freeze(
+    table.columns.map((column): string | null => {
+      if (column.name === "version") return String(migration.toVersion);
+      if (column.name === "name") return migration.name;
+      if (column.name === "checksum_sha256") return migration.checksumSha256;
+      if (column.name === "applied_at_ms") return "0";
+      throw new Error("SQLite restore migration table has an unsupported column.");
+    }),
+  ));
+  const rows = Object.freeze([...table.rows, ...migrationRows].sort((left, right) => {
     const leftJson = canonicalJournalArchiveJson(asArchiveJson(left));
     const rightJson = canonicalJournalArchiveJson(asArchiveJson(right));
     return leftJson < rightJson ? -1 : leftJson > rightJson ? 1 : 0;
@@ -551,6 +554,50 @@ function assertExecutionVersionChains(
       throw new Error("SQLite restore execution head must point to the latest immutable version.");
     }
   }
+}
+
+function assertRetainedNoIdClassIsolation(
+  tables: readonly SqliteArchiveTable[],
+): void {
+  const instruments = tableByName(tables, "instruments");
+  const executions = tableByName(tables, "executions");
+  const versions = tableByName(tables, "execution_versions");
+  const sources = tableByName(tables, "execution_sources");
+  const instrumentById = indexUniqueRows(instruments, "id");
+  const executionById = indexUniqueRows(executions, "id");
+  const versionById = indexUniqueRows(versions, "id");
+
+  assertGenericCsvNoIdClassIsolation(sources.rows.flatMap((source) => {
+    const stableSourceKey = textCell(sources, source, "stable_source_key");
+    if (!stableSourceKey.startsWith("generic-csv:v1:fingerprint:")) return [];
+    const version = versionById.get(textCell(sources, source, "execution_version_id"));
+    if (version === undefined) {
+      throw new Error("SQLite restore contains a Generic CSV source without an execution version.");
+    }
+    const execution = executionById.get(textCell(versions, version, "execution_id"));
+    if (execution === undefined) {
+      throw new Error("SQLite restore contains a Generic CSV source without an execution.");
+    }
+    const instrument = instrumentById.get(textCell(executions, execution, "instrument_id"));
+    if (instrument === undefined) {
+      throw new Error("SQLite restore contains a Generic CSV source without an instrument.");
+    }
+    const workspaceId = textCell(sources, source, "workspace_id");
+    if (
+      workspaceId !== textCell(versions, version, "workspace_id")
+      || workspaceId !== textCell(executions, execution, "workspace_id")
+      || workspaceId !== textCell(instruments, instrument, "workspace_id")
+    ) {
+      throw new Error("SQLite restore Generic CSV identity crosses journal ownership.");
+    }
+    return [{
+      workspaceId,
+      accountId: textCell(executions, execution, "account_id"),
+      symbol: textCell(instruments, instrument, "symbol"),
+      assetClass: textCell(instruments, instrument, "asset_class"),
+      stableSourceKey,
+    }];
+  }));
 }
 
 interface ReviewVersionChainRow {
@@ -1619,7 +1666,7 @@ function summaryJson(summary: JournalArchiveSummary): string {
 }
 
 /**
- * Decodes current schema-v5/payload-v2 archives and the prior
+ * Decodes current schema-v6/payload-v2 archives and the prior
  * schema-v4/payload-v1 contract. Legacy digests and summaries are checked
  * before its migration table is upgraded for replay into the current schema.
  */
@@ -1670,6 +1717,7 @@ export function decodeSqliteJournalRestoreArchive(
   assertMigrationTable(parsedTables, archive.source);
   assertSingleWorkspaceContract(parsedTables);
   assertExecutionVersionChains(parsedTables);
+  assertRetainedNoIdClassIsolation(parsedTables);
   assertReviewVersionChains(parsedTables);
   const linkedReviewSnapshots = assertPlaybookDefinitionChains(parsedTables);
   assertTradeReviewRevisions(parsedTables, linkedReviewSnapshots);

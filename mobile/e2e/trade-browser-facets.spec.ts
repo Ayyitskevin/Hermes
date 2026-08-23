@@ -127,6 +127,7 @@ async function importClosedStockTrade(page: Page): Promise<void> {
     buffer: Buffer.from(csv),
   });
   await page.locator("#import-account").fill("Primary brokerage");
+  await page.locator("#import-asset-class").selectOption("stock");
   await page.getByRole("button", { name: "Preview CSV" }).click();
   await page.getByRole("button", { name: "Import 2 executions" }).click();
   await page.getByRole("button", { name: "Trades", exact: true }).click();
