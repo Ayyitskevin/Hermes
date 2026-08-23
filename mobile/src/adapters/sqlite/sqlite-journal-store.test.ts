@@ -7,7 +7,10 @@ import type {
   SqlRow,
   SqlRunResult,
 } from "../../application/sql-database";
-import type { JournalLedgerSnapshot } from "../../application/journal-store";
+import type {
+  JournalLedgerSnapshot,
+  JournalPlaybookDefinitionRecord,
+} from "../../application/journal-store";
 import {
   createJournalExportArtifact,
   parseJournalArchive,
@@ -21,6 +24,7 @@ import {
   prepareManualExecution,
   type ManualExecutionInput,
 } from "../../application/prepare-manual-execution";
+import { preparePlaybookDefinition } from "../../application/prepare-playbook-definition";
 import {
   type PreparedTradeReview,
   prepareTradeReview,
@@ -111,6 +115,8 @@ class SqlJsDatabase implements SqlDatabase {
 class RestoreFaultDatabase implements SqlDatabase {
   private failExecutionInsertAt: number | null = null;
   private executionInsertCount = 0;
+  private failPlaybookRuleInsertAt: number | null = null;
+  private playbookRuleInsertCount = 0;
   private failNextQuery = false;
   private armPostCommitVerificationFailure = false;
   private loseNextTransactionResponse = false;
@@ -121,6 +127,11 @@ class RestoreFaultDatabase implements SqlDatabase {
     this.failExecutionInsertAt = number;
     this.executionInsertCount = 0;
   }
+  failOnPlaybookRuleInsert(number: number): void {
+    this.failPlaybookRuleInsertAt = number;
+    this.playbookRuleInsertCount = 0;
+  }
+
 
   loseNextCommittedResponse(): void {
     this.loseNextTransactionResponse = true;
@@ -143,6 +154,16 @@ class RestoreFaultDatabase implements SqlDatabase {
       if (this.executionInsertCount === this.failExecutionInsertAt) {
         this.failExecutionInsertAt = null;
         throw new Error("Injected restore insert failure.");
+      }
+    }
+    if (
+      this.failPlaybookRuleInsertAt !== null
+      && statement.startsWith("INSERT INTO playbook_definition_rules")
+    ) {
+      this.playbookRuleInsertCount += 1;
+      if (this.playbookRuleInsertCount === this.failPlaybookRuleInsertAt) {
+        this.failPlaybookRuleInsertAt = null;
+        throw new Error("Injected playbook rule insert failure.");
       }
     }
     return this.delegate.run(statement, values);
@@ -323,10 +344,10 @@ async function createHarness(runtime: JournalStoreRuntime = deterministicRuntime
   };
 }
 
-function preparedCsv(rawInput = ROUND_TRIP_CSV) {
+function preparedCsv(rawInput = ROUND_TRIP_CSV, sourceName = "fills.csv") {
   return prepareCsvImport({
     rawInput,
-    sourceName: "fills.csv",
+    sourceName,
     accountName: "Main brokerage",
     timeZone: "America/New_York",
     defaultCurrency: "USD",
@@ -351,6 +372,37 @@ function preparedManual(
     fee: "0.10",
     executedAt: "2026-07-01T09:30:00",
     ...overrides,
+  });
+}
+
+function preparedPlaybookCreate(
+  submissionDigit: string,
+  name = "Momentum",
+  rules: readonly string[] = ["Wait for confirmation", "Respect the stop"],
+) {
+  return preparePlaybookDefinition({
+    submissionId: submissionDigit.repeat(64),
+    action: "create",
+    playbookId: null,
+    expectedPreviousVersionId: null,
+    name,
+    rules,
+  });
+}
+
+function preparedPlaybookRevision(
+  submissionDigit: string,
+  action: "edit" | "archive" | "restore",
+  current: JournalPlaybookDefinitionRecord,
+  overrides: { readonly name?: string; readonly rules?: readonly string[] } = {},
+) {
+  return preparePlaybookDefinition({
+    submissionId: submissionDigit.repeat(64),
+    action,
+    playbookId: current.id,
+    expectedPreviousVersionId: current.versionId,
+    name: overrides.name ?? current.name,
+    rules: overrides.rules ?? current.rules,
   });
 }
 
@@ -504,6 +556,19 @@ describe("SqliteJournalStore", () => {
           tags: ["Patient", "No trade"],
         }),
       ]);
+      const beforeHistoricalReplay = await source.store.exportUserData();
+      expect(await source.store.commitDailyJournalEntry(firstCommand)).toMatchObject({
+        outcome: "duplicate",
+        entryVersionId: first.entryVersionId,
+        ledger: {
+          dailyEntries: [expect.objectContaining({
+            id: edit.entryVersionId,
+            version: 2,
+          })],
+        },
+      });
+      expect((await source.store.exportUserData()).archive.stateSha256)
+        .toBe(beforeHistoricalReplay.archive.stateSha256);
       expect(await count(source.database, "daily_journal_entry_versions")).toBe(2);
       expect(await count(source.database, "daily_journal_entry_heads")).toBe(1);
       expect(await count(source.database, "daily_journal_entry_term_assignments")).toBe(5);
@@ -684,6 +749,30 @@ describe("SqliteJournalStore", () => {
         plannedStop: visibleEdit.plannedStop,
       }).revision).toBe(visibleEdit.revision);
 
+      const beforeHistoricalReplay = await store.exportUserData();
+      const historicalRetry = await store.commitTradeReviews(firstCommand);
+      expect(historicalRetry).toMatchObject({
+        outcome: "duplicate",
+        reviewIds: first.reviewIds,
+        ledger: {
+          tradeReviews: [expect.objectContaining({
+            id: edited.reviewIds[0],
+            version: 2,
+          })],
+        },
+      });
+      expect((await store.exportUserData()).archive.stateSha256)
+        .toBe(beforeHistoricalReplay.archive.stateSha256);
+      expect(await count(database, "trade_review_versions")).toBe(2);
+      expect(await count(database, "trade_review_heads")).toBe(1);
+      expect(await database.query(
+        `SELECT submission_id, version_number
+           FROM trade_review_versions ORDER BY version_number`,
+      )).toEqual([
+        { submission_id: firstCommand.reviews[0]?.submissionId, version_number: 1 },
+        { submission_id: edit.reviews[0]?.submissionId, version_number: 2 },
+      ]);
+
       const validTamperBase = preparedReview(tradeSubjectId, "c", {
         expectedPreviousReviewId: visibleEdit.id,
       });
@@ -695,6 +784,109 @@ describe("SqliteJournalStore", () => {
         "tampered-review",
         [tampered],
       ))).rejects.toMatchObject({ conflict: { code: "review_changed" } });
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("keeps repeated stale review predecessors out of a v1-to-v4 immutable chain", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const imported = await store.commitCsvImport(preparedCsv());
+      const tradeSubjectId = imported.ledger.tradeSubjects[0]?.tradeSubjectId;
+      if (tradeSubjectId === undefined) throw new Error("Expected one durable trade subject.");
+      const executionsBefore = imported.ledger.executions;
+
+      const first = await store.commitTradeReviews(preparedReviewBatch("race-v1", [
+        preparedReview(tradeSubjectId, "a", {
+          state: "draft",
+          note: "Original review.",
+        }),
+      ]));
+      const firstId = first.reviewIds[0];
+      if (firstId === undefined) throw new Error("Expected review version one.");
+      const second = await store.commitTradeReviews(preparedReviewBatch("race-v2", [
+        preparedReview(tradeSubjectId, "b", {
+          expectedPreviousReviewId: firstId,
+          note: "First competing completed review.",
+        }),
+      ]));
+      const secondId = second.reviewIds[0];
+      if (secondId === undefined) throw new Error("Expected review version two.");
+
+      const beforeFirstStale = await store.exportUserData();
+      await expect(store.commitTradeReviews(preparedReviewBatch("stale-from-v1", [
+        preparedReview(tradeSubjectId, "c", {
+          expectedPreviousReviewId: firstId,
+          note: "This stale version-one successor must not commit.",
+        }),
+      ]))).rejects.toMatchObject({ conflict: { code: "review_changed" } });
+      expect((await store.exportUserData()).archive.stateSha256)
+        .toBe(beforeFirstStale.archive.stateSha256);
+
+      const third = await store.commitTradeReviews(preparedReviewBatch("race-v3", [
+        preparedReview(tradeSubjectId, "d", {
+          expectedPreviousReviewId: secondId,
+          note: "Second competing completed review.",
+        }),
+      ]));
+      const thirdId = third.reviewIds[0];
+      if (thirdId === undefined) throw new Error("Expected review version three.");
+
+      const beforeSecondStale = await store.exportUserData();
+      await expect(store.commitTradeReviews(preparedReviewBatch("stale-from-v2", [
+        preparedReview(tradeSubjectId, "e", {
+          expectedPreviousReviewId: secondId,
+          note: "This stale version-two successor must not commit.",
+        }),
+      ]))).rejects.toMatchObject({ conflict: { code: "review_changed" } });
+      expect((await store.exportUserData()).archive.stateSha256)
+        .toBe(beforeSecondStale.archive.stateSha256);
+
+      const fourth = await store.commitTradeReviews(preparedReviewBatch("race-v4", [
+        preparedReview(tradeSubjectId, "f", {
+          expectedPreviousReviewId: thirdId,
+          note: "The explicitly reconciled completed review.",
+          setup: "Reconciled setup",
+          tags: ["Local final"],
+        }),
+      ]));
+      const fourthId = fourth.reviewIds[0];
+      if (fourthId === undefined) throw new Error("Expected review version four.");
+      expect(fourth.ledger.tradeReviews).toEqual([
+        expect.objectContaining({
+          id: fourthId,
+          version: 4,
+          state: "completed",
+          note: "The explicitly reconciled completed review.",
+          setup: "Reconciled setup",
+          tags: ["Local final"],
+        }),
+      ]);
+      expect(fourth.ledger.executions).toEqual(executionsBefore);
+      expect(await database.query(
+        `SELECT id, version_number, supersedes_version_id
+           FROM trade_review_versions
+          ORDER BY version_number`,
+      )).toEqual([
+        { id: firstId, version_number: 1, supersedes_version_id: null },
+        { id: secondId, version_number: 2, supersedes_version_id: firstId },
+        { id: thirdId, version_number: 3, supersedes_version_id: secondId },
+        { id: fourthId, version_number: 4, supersedes_version_id: thirdId },
+      ]);
+      expect(await count(database, "trade_review_heads")).toBe(1);
+      expect(await count(database, "trade_review_versions")).toBe(4);
+      expect(await database.query(
+        `SELECT submission_id, id
+           FROM trade_review_versions
+          ORDER BY version_number`,
+      )).toEqual([
+        { submission_id: "a".repeat(64), id: firstId },
+        { submission_id: "b".repeat(64), id: secondId },
+        { submission_id: "d".repeat(64), id: thirdId },
+        { submission_id: "f".repeat(64), id: fourthId },
+      ]);
       await expectHealthyDatabase(database);
     } finally {
       await store.close();
@@ -748,7 +940,7 @@ describe("SqliteJournalStore", () => {
       const archive = parseJournalArchive(artifact.contents);
       expect(archive).toEqual(artifact.archive);
       expect(artifact.mediaType).toBe("application/vnd.hermes.journal+json");
-      expect(archive.payload).toMatchObject({ kind: "sqlite-table-set", version: 1 });
+      expect(archive.payload).toMatchObject({ kind: "sqlite-table-set", version: 2 });
       expect(archive.stateSha256).toMatch(/^[0-9a-f]{64}$/);
       expect(archive.reportSha256).toMatch(/^[0-9a-f]{64}$/);
 
@@ -956,7 +1148,7 @@ describe("SqliteJournalStore", () => {
       expect(prepared.preview).toMatchObject({
         target: "empty",
         payloadKind: "sqlite-table-set",
-        payloadVersion: 1,
+        payloadVersion: 2,
         stateSha256: artifact.archive.stateSha256,
         reportSha256: artifact.archive.reportSha256,
         summary: artifact.archive.summary,
@@ -1561,6 +1753,12 @@ describe("SqliteJournalStore", () => {
         rolledBackAtUs: null,
       });
       expect(result.ledger.executions).toHaveLength(2);
+      const reviewEvidence = await store.loadImportReviewEvidence(result.receipt.id);
+      expect(reviewEvidence.receipt).toEqual(result.receipt);
+      expect(reviewEvidence.occurrenceExecutionIds).toEqual(
+        result.ledger.executions.map((execution) => execution.id),
+      );
+      expect(Object.isFrozen(reviewEvidence.occurrenceExecutionIds)).toBe(true);
       expect(result.ledger.projection.trades).toHaveLength(1);
       expect(result.ledger.projection.trades[0]).toMatchObject({
         direction: "LONG",
@@ -1599,6 +1797,172 @@ describe("SqliteJournalStore", () => {
     }
   });
 
+  it("rejects noncommitted and occurrence-kind-corrupted review evidence", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const committed = await store.commitCsvImport(preparedCsv());
+      await database.execute("DROP TRIGGER import_receipts_reject_update");
+      await database.execute("DROP TRIGGER import_execution_occurrences_reject_update");
+      await database.run(
+        `UPDATE import_receipts
+            SET outcome = 'rejected',
+                source_row_count = 0,
+                accepted_row_count = 0,
+                rejected_row_count = 0,
+                skipped_row_count = 0,
+                warning_count = 0,
+                execution_version_count = 0
+          WHERE id = ?`,
+        [committed.receipt.id],
+      );
+
+      await expect(store.loadImportReviewEvidence(committed.receipt.id))
+        .rejects.toThrow(/committed receipt/i);
+
+      await database.run(
+        `UPDATE import_receipts
+            SET outcome = 'committed',
+                source_row_count = 2,
+                accepted_row_count = 2,
+                rejected_row_count = 0,
+                skipped_row_count = 0,
+                warning_count = 0,
+                execution_version_count = 2
+          WHERE id = ?`,
+        [committed.receipt.id],
+      );
+      await database.run(
+        `UPDATE import_execution_occurrences
+            SET occurrence_kind = 'duplicate'
+          WHERE id = (
+            SELECT MIN(occurrence.id)
+              FROM import_execution_occurrences AS occurrence
+              JOIN import_receipts AS receipt
+                ON receipt.batch_id = occurrence.import_batch_id
+             WHERE receipt.id = ?
+          )`,
+        [committed.receipt.id],
+      );
+
+      await expect(store.loadImportReviewEvidence(committed.receipt.id))
+        .rejects.toThrow(/does not reconcile/i);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("rejects contradictory written-execution occurrence evidence", async () => {
+    const { database, store } = await createHarness();
+    const threeExecutionCsv =
+      "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+      + "written-1,AAPL,BTO,1,100,0,USD,2026-07-01T13:30:00Z\r\n"
+      + "written-2,AAPL,STC,1,110,0,USD,2026-07-01T14:30:00Z\r\n"
+      + "written-3,MSFT,BTO,1,400,0,USD,2026-07-01T15:30:00Z";
+    try {
+      const committed = await store.commitCsvImport(
+        preparedCsv(threeExecutionCsv, "three-executions.csv"),
+      );
+      const occurrences = await database.query<{
+        id: string;
+        execution_id: string;
+        execution_version_id: string;
+      }>(
+        `SELECT occurrence.id, occurrence.execution_id, occurrence.execution_version_id
+           FROM import_execution_occurrences AS occurrence
+           JOIN import_source_rows AS source_row
+             ON source_row.id = occurrence.import_source_row_id
+          WHERE occurrence.import_batch_id = (
+            SELECT receipt.batch_id FROM import_receipts AS receipt WHERE receipt.id = ?
+          )
+          ORDER BY source_row.row_ordinal`,
+        [committed.receipt.id],
+      );
+      const [first, second, third] = occurrences;
+      if (first === undefined || second === undefined || third === undefined) {
+        throw new Error("Expected three immutable import occurrences.");
+      }
+      await database.execute("DROP TRIGGER import_receipts_reject_update");
+      await database.execute("DROP TRIGGER import_execution_occurrences_reject_update");
+      await database.run(
+        `UPDATE import_receipts
+            SET execution_version_count = 2
+          WHERE id = ?`,
+        [committed.receipt.id],
+      );
+      await database.run(
+        `UPDATE import_execution_occurrences
+            SET execution_id = ?,
+                execution_version_id = ?,
+                occurrence_kind = 'restored'
+          WHERE id = ?`,
+        [first.execution_id, first.execution_version_id, second.id],
+      );
+      await database.run(
+        `UPDATE import_execution_occurrences
+            SET execution_id = ?,
+                execution_version_id = ?,
+                occurrence_kind = 'duplicate'
+          WHERE id = ?`,
+        [second.execution_id, second.execution_version_id, third.id],
+      );
+
+      await expect(store.loadImportReviewEvidence(committed.receipt.id))
+        .rejects.toThrow(/does not reconcile/i);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("preserves repeated accepted-row occurrence multiplicity for one execution", async () => {
+    const { store } = await createHarness();
+    const repeated =
+      "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+      + "same-fill,AAPL,BUY,1,100,0,USD,2026-07-01T13:30:00Z\r\n"
+      + "same-fill,AAPL,BUY,1,100,0,USD,2026-07-01T13:30:00Z";
+    try {
+      const committed = await store.commitCsvImport(
+        preparedCsv(repeated, "repeated.csv"),
+      );
+      const evidence = await store.loadImportReviewEvidence(committed.receipt.id);
+
+      expect(committed.receipt).toMatchObject({ acceptedRows: 2, executionCount: 1 });
+      expect(evidence.occurrenceExecutionIds).toHaveLength(2);
+      expect(new Set(evidence.occurrenceExecutionIds).size).toBe(1);
+      expect(evidence.occurrenceExecutionIds[0]).toBe(evidence.occurrenceExecutionIds[1]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("queues receipt evidence behind rollback and then rejects the inactive receipt", async () => {
+    const destination = await createHarness();
+    const database = new BlockingStoreOperationDatabase(destination.database);
+    const store = new SqliteJournalStore(database, deterministicRuntime());
+    const committed = await store.commitCsvImport(preparedCsv());
+    const gate = database.blockNextTransaction();
+    const rollback = store.rollbackImport(committed.receipt.id, "Queue evidence behind rollback");
+    let evidenceSettled = false;
+    let evidence: Promise<unknown> | null = null;
+    try {
+      await gate.started;
+      evidence = store.loadImportReviewEvidence(committed.receipt.id).finally(() => {
+        evidenceSettled = true;
+      });
+      await Promise.resolve();
+      expect(evidenceSettled).toBe(false);
+
+      gate.release();
+      await rollback;
+      await expect(evidence).rejects.toThrow(/active receipt/i);
+      evidence = null;
+    } finally {
+      gate.release();
+      await rollback.catch(() => undefined);
+      if (evidence !== null) await evidence.catch(() => undefined);
+      await store.close();
+    }
+  });
+
   it("returns the original receipt for an identical import without rebuilding", async () => {
     const { database, store } = await createHarness();
     try {
@@ -1607,6 +1971,8 @@ describe("SqliteJournalStore", () => {
 
       expect(duplicate.outcome).toBe("duplicate");
       expect(duplicate.receipt.id).toBe(first.receipt.id);
+      expect((await store.loadImportReviewEvidence(duplicate.receipt.id)).occurrenceExecutionIds)
+        .toEqual((await store.loadImportReviewEvidence(first.receipt.id)).occurrenceExecutionIds);
       expect(duplicate.ledger.executions).toHaveLength(2);
       expect(duplicate.ledger.imports).toHaveLength(1);
       expect(await count(database, "import_batches")).toBe(1);
@@ -1614,6 +1980,31 @@ describe("SqliteJournalStore", () => {
       expect(await count(database, "executions")).toBe(2);
       expect(await count(database, "projection_rebuild_runs")).toBe(1);
       expect(await scalar(database, "SELECT generation FROM projection_active_state")).toBe(1);
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("matches Session semantics when identical CSV content has a different source name", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const first = await store.commitCsvImport(preparedCsv());
+      const renamed = await store.commitCsvImport(
+        preparedCsv(ROUND_TRIP_CSV, "renamed-fills.csv"),
+      );
+
+      expect(renamed.outcome).toBe("committed");
+      expect(renamed.receipt.id).not.toBe(first.receipt.id);
+      expect(renamed.receipt).toMatchObject({
+        sourceName: "renamed-fills.csv",
+        acceptedRows: 2,
+        executionCount: 0,
+      });
+      expect(renamed.ledger.executions).toHaveLength(2);
+      expect(renamed.ledger.imports).toHaveLength(2);
+      expect(await count(database, "import_batches")).toBe(2);
+      expect(await count(database, "import_receipts")).toBe(2);
       await expectHealthyDatabase(database);
     } finally {
       await store.close();
@@ -1657,6 +2048,9 @@ describe("SqliteJournalStore", () => {
       expect(result.outcome).toBe("committed");
       expect(result.receipt.executionCount).toBe(0);
       expect(result.receipt.warningCount).toBe(3);
+      const evidence = await store.loadImportReviewEvidence(result.receipt.id);
+      expect(evidence.occurrenceExecutionIds).toHaveLength(3);
+      expect(new Set(evidence.occurrenceExecutionIds).size).toBe(3);
       expect(result.ledger.executions).toHaveLength(3);
       expect(result.ledger.imports).toHaveLength(2);
       expect(await count(database, "executions")).toBe(3);
@@ -1700,6 +2094,9 @@ describe("SqliteJournalStore", () => {
       expect(second.ledger.executions).toHaveLength(2);
       expect(second.receipt).toMatchObject({ acceptedRows: 2, executionCount: 1 });
       expect(await count(database, "import_execution_occurrences")).toBe(3);
+      const secondEvidence = await store.loadImportReviewEvidence(second.receipt.id);
+      expect(secondEvidence.occurrenceExecutionIds).toHaveLength(2);
+      expect(new Set(secondEvidence.occurrenceExecutionIds).size).toBe(2);
 
       const afterFirstRollback = await store.rollbackImport(
         first.receipt.id,
@@ -1707,6 +2104,10 @@ describe("SqliteJournalStore", () => {
       );
       expect(afterFirstRollback.executions).toHaveLength(2);
       expect(afterFirstRollback.projection.moneyTotals[0]?.netPnl).toBe("10");
+      await expect(store.loadImportReviewEvidence(first.receipt.id))
+        .rejects.toThrow(/active receipt/i);
+      await expect(store.loadImportReviewEvidence(second.receipt.id))
+        .resolves.toMatchObject({ occurrenceExecutionIds: secondEvidence.occurrenceExecutionIds });
       expect(await scalar(
         database,
         `SELECT reverted_execution_count
@@ -1716,17 +2117,26 @@ describe("SqliteJournalStore", () => {
       const duplicate = await store.commitCsvImport(preparedCsv(overlappingCsv));
       expect(duplicate.outcome).toBe("duplicate");
       expect(duplicate.ledger.executions).toHaveLength(2);
+      expect((await store.loadImportReviewEvidence(duplicate.receipt.id)).occurrenceExecutionIds)
+        .toEqual(secondEvidence.occurrenceExecutionIds);
 
       const afterSecondRollback = await store.rollbackImport(
         second.receipt.id,
         "Remove the remaining overlapping import",
       );
       expect(afterSecondRollback.executions).toEqual([]);
+      await expect(store.loadImportReviewEvidence(second.receipt.id))
+        .rejects.toThrow(/active receipt/i);
       expect(await scalar(
         database,
         `SELECT reverted_execution_count
            FROM import_rollbacks WHERE import_receipt_id = '${second.receipt.id}'`,
       )).toBe(2);
+
+      const restored = await store.commitCsvImport(preparedCsv(overlappingCsv));
+      expect(restored.receipt.id).not.toBe(second.receipt.id);
+      expect((await store.loadImportReviewEvidence(restored.receipt.id)).occurrenceExecutionIds)
+        .toEqual(secondEvidence.occurrenceExecutionIds);
       await expectHealthyDatabase(database);
     } finally {
       await store.close();
@@ -1969,6 +2379,304 @@ describe("SqliteJournalStore", () => {
         database,
         "SELECT recorded_at_ms FROM import_rollbacks LIMIT 1",
       )).toBe(2_000);
+    } finally {
+      await store.close();
+    }
+  });
+  it("commits playbook definition lifecycle transitions with stable identity and deterministic heads", async () => {
+    const { database, store } = await createHarness();
+    try {
+      await store.commitCsvImport(preparedCsv());
+
+      const create = preparedPlaybookCreate("1", "Zulu");
+      const created = await store.commitPlaybookDefinition(create);
+      expect(created).toMatchObject({
+        outcome: "committed",
+        definition: {
+          id: create.playbookId,
+          versionId: create.versionId,
+          version: 1,
+          revision: create.revision,
+          name: "Zulu",
+          state: "active",
+          rules: ["Wait for confirmation", "Respect the stop"],
+        },
+      });
+
+      const duplicate = await store.commitPlaybookDefinition(create);
+      expect(duplicate).toMatchObject({
+        outcome: "duplicate",
+        definition: { id: created.definition.id, versionId: created.definition.versionId },
+      });
+      expect(await count(database, "playbook_definition_versions")).toBe(1);
+
+      await expect(store.commitPlaybookDefinition(
+        preparedPlaybookCreate("1", "Changed after submission"),
+      )).rejects.toMatchObject({ conflict: { code: "submission_changed" } });
+      await expect(store.commitPlaybookDefinition(
+        preparedPlaybookCreate("2", "zULU"),
+      )).rejects.toMatchObject({ conflict: { code: "duplicate_name" } });
+      expect(await count(database, "playbook_definitions")).toBe(1);
+
+      const staleEdit = preparedPlaybookRevision("4", "edit", created.definition, {
+        name: "Stale edit",
+      });
+      const edited = await store.commitPlaybookDefinition(
+        preparedPlaybookRevision("3", "edit", created.definition, {
+          name: "Gamma",
+          rules: ["Enter on the close", "Risk one unit"],
+        }),
+      );
+      expect(edited.definition).toMatchObject({
+        id: created.definition.id,
+        version: 2,
+        name: "Gamma",
+        state: "active",
+        rules: ["Enter on the close", "Risk one unit"],
+      });
+      const exactHistoricalRetry = await store.commitPlaybookDefinition(create);
+      expect(exactHistoricalRetry).toMatchObject({
+        outcome: "duplicate",
+        definition: {
+          id: created.definition.id,
+          versionId: created.definition.versionId,
+          version: 1,
+          name: "Zulu",
+        },
+        library: [{
+          versionId: edited.definition.versionId,
+          version: 2,
+          name: "Gamma",
+        }],
+      });
+      await expect(store.commitPlaybookDefinition(staleEdit))
+        .rejects.toMatchObject({ conflict: { code: "definition_changed" } });
+
+      const archived = await store.commitPlaybookDefinition(
+        preparedPlaybookRevision("5", "archive", edited.definition),
+      );
+      expect(archived.definition).toMatchObject({
+        id: created.definition.id,
+        version: 3,
+        name: "Gamma",
+        state: "archived",
+        rules: edited.definition.rules,
+      });
+      expect(await store.loadPlaybookLibrary()).toEqual([archived.definition]);
+
+      await expect(store.commitPlaybookDefinition(
+        preparedPlaybookCreate("6", "gAmMa"),
+      )).rejects.toMatchObject({ conflict: { code: "duplicate_name" } });
+      await expect(store.commitPlaybookDefinition(
+        preparedPlaybookRevision("7", "edit", archived.definition, { name: "Not allowed" }),
+      )).rejects.toMatchObject({ conflict: { code: "invalid_transition" } });
+
+      const restored = await store.commitPlaybookDefinition(
+        preparedPlaybookRevision("8", "restore", archived.definition),
+      );
+      expect(restored.definition).toMatchObject({
+        id: created.definition.id,
+        version: 4,
+        name: "Gamma",
+        state: "active",
+      });
+      const alpha = await store.commitPlaybookDefinition(
+        preparedPlaybookCreate("9", "Alpha", ["Define invalidation"]),
+      );
+      expect((await store.loadPlaybookLibrary()).map(({ name }) => name))
+        .toEqual(["Alpha", "Gamma"]);
+      expect(alpha.library.map(({ id }) => id))
+        .toEqual([alpha.definition.id, restored.definition.id]);
+
+      expect(await database.query(
+        "SELECT version_number, action, state FROM playbook_definition_versions "
+          + "WHERE playbook_id = ? ORDER BY version_number",
+        [created.definition.id],
+      )).toEqual([
+        { version_number: 1, action: "create", state: "active" },
+        { version_number: 2, action: "edit", state: "active" },
+        { version_number: 3, action: "archive", state: "archived" },
+        { version_number: 4, action: "restore", state: "active" },
+      ]);
+      expect(await count(database, "playbook_definitions")).toBe(2);
+      expect(await count(database, "playbook_definition_versions")).toBe(5);
+      expect(await count(database, "playbook_definition_heads")).toBe(2);
+      await expect(database.run(
+        "UPDATE playbook_definition_versions SET name_snapshot = 'Mutated' WHERE id = ?",
+        [created.definition.versionId],
+      )).rejects.toThrow(/immutable/);
+      await expect(database.run(
+        "UPDATE playbook_definition_rules SET rule_text_snapshot = 'Mutated' "
+          + "WHERE definition_version_id = ? AND ordinal = 0",
+        [created.definition.versionId],
+      )).rejects.toThrow(/immutable/);
+      await expectHealthyDatabase(database);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("rolls back incomplete playbook versions and recovers an exact lost-response retry", async () => {
+    const harness = await createHarness();
+    const faultDatabase = new RestoreFaultDatabase(harness.database);
+    const store = new SqliteJournalStore(faultDatabase, deterministicRuntime());
+    try {
+      await store.commitCsvImport(preparedCsv());
+      const command = preparedPlaybookCreate("a");
+
+      faultDatabase.failOnPlaybookRuleInsert(2);
+      await expect(store.commitPlaybookDefinition(command))
+        .rejects.toThrow("Injected playbook rule insert failure.");
+      expect(await count(faultDatabase, "playbook_definitions")).toBe(0);
+      expect(await count(faultDatabase, "playbook_definition_versions")).toBe(0);
+      expect(await count(faultDatabase, "playbook_definition_rules")).toBe(0);
+      expect(await count(faultDatabase, "playbook_definition_heads")).toBe(0);
+
+      faultDatabase.loseNextCommittedResponse();
+      await expect(store.commitPlaybookDefinition(command))
+        .rejects.toThrow("Injected committed response loss.");
+      const recovered = await store.commitPlaybookDefinition(command);
+      expect(recovered).toMatchObject({
+        outcome: "duplicate",
+        definition: {
+          id: command.playbookId,
+          versionId: command.versionId,
+          revision: command.revision,
+          version: 1,
+        },
+      });
+      expect(await count(faultDatabase, "playbook_definitions")).toBe(1);
+      expect(await count(faultDatabase, "playbook_definition_versions")).toBe(1);
+      expect(await count(faultDatabase, "playbook_definition_rules")).toBe(2);
+      expect(await count(faultDatabase, "playbook_definition_heads")).toBe(1);
+      await expectHealthyDatabase(faultDatabase);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("loads exact historical playbook links after rename and archive while legacy reviews stay null", async () => {
+    const { database, store } = await createHarness();
+    try {
+      const twoTradeCsv = "Execution ID,Symbol,Side,Quantity,Price,Fee,Currency,Timestamp\r\n"
+        + "fill-1,AAPL,BTO,2,100,0.10,USD,2026-07-01T13:30:00Z\r\n"
+        + "fill-2,AAPL,STC,2,110,0.10,USD,2026-07-01T14:30:00Z\r\n"
+        + "fill-3,MSFT,BTO,1,400,0.10,USD,2026-07-01T15:30:00Z\r\n"
+        + "fill-4,MSFT,STC,1,410,0.10,USD,2026-07-01T16:30:00Z";
+      const imported = await store.commitCsvImport(preparedCsv(twoTradeCsv));
+      const firstSubjectId = imported.ledger.tradeSubjects[0]?.tradeSubjectId;
+      const secondSubjectId = imported.ledger.tradeSubjects[1]?.tradeSubjectId;
+      if (firstSubjectId === undefined || secondSubjectId === undefined) {
+        throw new Error("Expected two durable trade subjects.");
+      }
+
+      const firstVersion = (await store.commitPlaybookDefinition(
+        preparedPlaybookCreate("b"),
+      )).definition;
+      const renamed = (await store.commitPlaybookDefinition(
+        preparedPlaybookRevision("c", "edit", firstVersion, {
+          name: "Momentum revised",
+          rules: ["Enter after the close", "Use a hard stop"],
+        }),
+      )).definition;
+      const archived = (await store.commitPlaybookDefinition(
+        preparedPlaybookRevision("d", "archive", renamed),
+      )).definition;
+      expect(archived.state).toBe("archived");
+
+      const historicalReference = {
+        id: firstVersion.id,
+        versionId: firstVersion.versionId,
+        revision: firstVersion.revision,
+      };
+      const batch = preparedReviewBatch("historical-definition-and-legacy", [
+        preparedReview(secondSubjectId, "f", {
+          playbook: {
+            name: "MOMENTUM",
+            rules: [
+              { name: "WAIT FOR CONFIRMATION", outcome: "followed" },
+              { name: "RESPECT THE STOP", outcome: "followed" },
+            ],
+          },
+        }),
+        preparedReview(firstSubjectId, "e", {
+          playbook: {
+            name: firstVersion.name,
+            definition: historicalReference,
+            rules: firstVersion.rules.map((name) => ({
+              name,
+              outcome: "followed" as const,
+            })),
+          },
+        }),
+      ]);
+      const committed = await store.commitTradeReviews(batch);
+      expect(committed.outcome).toBe("committed");
+      const historicalReview = committed.ledger.tradeReviews.find(
+        ({ tradeSubjectId }) => tradeSubjectId === firstSubjectId,
+      );
+      const legacyReview = committed.ledger.tradeReviews.find(
+        ({ tradeSubjectId }) => tradeSubjectId === secondSubjectId,
+      );
+      expect(historicalReview).toMatchObject({
+        playbookName: firstVersion.name,
+        playbookDefinition: historicalReference,
+      });
+      expect(historicalReview?.rules.map(({ text }) => text)).toEqual(firstVersion.rules);
+      expect(legacyReview).toMatchObject({
+        playbookName: "MOMENTUM",
+        playbookDefinition: null,
+      });
+      expect(legacyReview?.rules.map(({ text }) => text)).toEqual([
+        "WAIT FOR CONFIRMATION",
+        "RESPECT THE STOP",
+      ]);
+      expect(committed.ledger.playbooks).toEqual([expect.objectContaining({
+        name: "MOMENTUM",
+      })]);
+
+      const retry = await store.commitTradeReviews(batch);
+      expect(retry).toMatchObject({
+        outcome: "duplicate",
+        reviewIds: committed.reviewIds,
+      });
+      expect(await database.query(
+        "SELECT review_version_id, playbook_id, definition_version_id, revision_sha256 "
+          + "FROM trade_review_playbook_definition_links",
+      )).toEqual([{
+        review_version_id: historicalReview?.id,
+        playbook_id: historicalReference.id,
+        definition_version_id: historicalReference.versionId,
+        revision_sha256: historicalReference.revision,
+      }]);
+
+      const reloaded = await store.load();
+      expect(reloaded.tradeReviews.find(
+        ({ tradeSubjectId }) => tradeSubjectId === firstSubjectId,
+      )?.playbookDefinition).toEqual(historicalReference);
+      expect(reloaded.tradeReviews.find(
+        ({ tradeSubjectId }) => tradeSubjectId === secondSubjectId,
+      )?.playbookDefinition).toBeNull();
+
+      if (historicalReview === undefined) throw new Error("Expected the historical review.");
+      const mismatched = preparedReview(firstSubjectId, "0", {
+        expectedPreviousReviewId: historicalReview.id,
+        playbook: {
+          name: archived.name,
+          definition: historicalReference,
+          rules: archived.rules.map((name) => ({
+            name,
+            outcome: "followed" as const,
+          })),
+        },
+      });
+      await expect(store.commitTradeReviews(preparedReviewBatch(
+        "mismatched-historical-definition",
+        [mismatched],
+      ))).rejects.toMatchObject({ conflict: { code: "review_changed" } });
+      expect(await count(database, "trade_review_versions")).toBe(2);
+      expect(await count(database, "trade_review_playbook_definition_links")).toBe(1);
+      await expectHealthyDatabase(database);
     } finally {
       await store.close();
     }

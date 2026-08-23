@@ -39,8 +39,11 @@ and the stale document must be flagged or archived rather than blended.
 
 ## Mobile invariants
 
-- Native state lives in encrypted SQLite; its random secret lives in Keychain.
-  Browser persistence is ephemeral development behavior.
+- Native state is required to use SQLCipher-encrypted SQLite. The adapter must
+  hand its random secret to the pinned plugin's secret API under the configured
+  iOS Keychain prefix. Treat encryption and Keychain operation as unverified
+  until recorded Mac/iPhone evidence exists; browser persistence is ephemeral
+  development behavior.
 - Preserve immutable source facts, execution versions, exact decimal strings,
   atomic writes, deterministic ordering, idempotency, and visible errors.
 - Derived trades never replace executions. Annotations attach to stable trade
@@ -82,6 +85,7 @@ cd mobile
 npm ci
 npm run typecheck
 npm run test:boundary
+npm run test:integrity
 npm test
 npm run test:e2e
 npm run ios:sync
@@ -89,6 +93,10 @@ npm audit --omit=dev
 cd ..
 git diff --check
 ```
+
+`npm run test:integrity` is the focused journal lifecycle gate (CSV golden
+fixtures, instrument support, trade invariants, normalize, import receipt
+reconciliation, prepare/verify). CI runs it before the full unit suite.
 
 Run Ruff/Pytest when legacy Python changes. Do not claim native readiness from
 Linux: CocoaPods, Xcode, Simulator, physical-device, Keychain, SQLCipher,

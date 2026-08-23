@@ -4,10 +4,13 @@ import { DEMO_WORKSPACE } from "../data/demo";
 import type {
   CsvImportCommitResult,
   DailyJournalCommitResult,
+  JournalImportReceipt,
+  JournalPlaybookDefinitionRecord,
   JournalRestoreCommitResult,
   JournalStore,
   JournalTradeReviewRecord,
   ManualExecutionCommitResult,
+  PlaybookDefinitionCommitResult,
   PreparedCsvImport,
   PreparedTradeReviewBatch,
   TradeReviewCommitResult,
@@ -15,6 +18,7 @@ import type {
 } from "./journal-store";
 import {
   JournalDailyEntryError,
+  JournalPlaybookDefinitionError,
   JournalRestoreError,
   JournalTradeReviewError,
 } from "./journal-store";
@@ -45,6 +49,12 @@ import {
   type PreparedDailyJournalEntry,
 } from "./prepare-daily-journal";
 import {
+  createPlaybookDefinitionSubmissionId,
+  preparePlaybookDefinition,
+  type PlaybookDefinitionInput,
+  type PreparedPlaybookDefinitionCommand,
+} from "./prepare-playbook-definition";
+import {
   workspaceSnapshotFromLedger,
 } from "./workspace-snapshot";
 
@@ -57,6 +67,12 @@ export interface CsvImportSelection {
   readonly mapping?: CsvHeaderMapping;
 }
 
+export interface ImportReceiptReviewContext {
+  readonly receipt: JournalImportReceipt;
+  readonly occurrenceExecutionIds: readonly string[];
+  readonly snapshot: JournalWorkspaceSnapshot;
+}
+
 export class ManualExecutionCommitStatusUncertainError extends Error {
   constructor(cause: unknown) {
     super(
@@ -67,10 +83,20 @@ export class ManualExecutionCommitStatusUncertainError extends Error {
   }
 }
 
+export class PlaybookDefinitionCommitStatusUncertainError extends Error {
+  constructor(cause: unknown) {
+    super(
+      "Hermes could not confirm whether this exact playbook change committed. Keep this sheet open and retry the same save.",
+      { cause },
+    );
+    this.name = "PlaybookDefinitionCommitStatusUncertainError";
+  }
+}
+
 export class TradeReviewCommitStatusUncertainError extends Error {
   constructor(cause: unknown) {
     super(
-      "Hermes could not confirm whether this trade review was saved. Reload the journal before editing this trade again.",
+      "Hermes could not confirm whether this exact trade review save committed. Keep this sheet open and retry the same save; do not reopen or re-enter this review.",
       { cause },
     );
     this.name = "TradeReviewCommitStatusUncertainError";
@@ -80,7 +106,7 @@ export class TradeReviewCommitStatusUncertainError extends Error {
 export class DailyJournalCommitStatusUncertainError extends Error {
   constructor(cause: unknown) {
     super(
-      "Hermes could not confirm whether this daily reflection was saved. Reload the journal before editing this date again.",
+      "Hermes could not confirm whether this exact daily reflection save committed. Keep this sheet open and retry the same save; do not create another reflection for this date.",
       { cause },
     );
     this.name = "DailyJournalCommitStatusUncertainError";
@@ -108,6 +134,20 @@ export class JournalApplication {
   async loadWorkspace(): Promise<JournalWorkspaceSnapshot> {
     if (this.viewMode === "demo") return DEMO_WORKSPACE;
     return workspaceSnapshotFromLedger(await this.store.load());
+  }
+
+  async loadImportReceiptReviewContext(
+    receiptId: string,
+  ): Promise<ImportReceiptReviewContext> {
+    if (this.viewMode !== "local") {
+      throw new Error("Return to your local journal before reviewing an import receipt.");
+    }
+    const evidence = await this.store.loadImportReviewEvidence(receiptId);
+    return Object.freeze({
+      receipt: evidence.receipt,
+      occurrenceExecutionIds: evidence.occurrenceExecutionIds,
+      snapshot: workspaceSnapshotFromLedger(evidence.ledger),
+    });
   }
 
   async exportUserData(): Promise<JournalExportArtifact> {
@@ -216,6 +256,61 @@ export class JournalApplication {
     throw lastError;
   }
 
+  async loadPlaybookLibrary(): Promise<readonly JournalPlaybookDefinitionRecord[]> {
+    if (this.viewMode === "demo") return Object.freeze([]);
+    return this.store.loadPlaybookLibrary();
+  }
+
+  createPlaybookDefinitionSubmissionId(): string {
+    this.assertLocalReviewMode();
+    return createPlaybookDefinitionSubmissionId();
+  }
+
+  preparePlaybookDefinition(
+    input: PlaybookDefinitionInput,
+  ): PreparedPlaybookDefinitionCommand {
+    this.assertLocalReviewMode();
+    return preparePlaybookDefinition(input);
+  }
+
+  async commitPlaybookDefinition(
+    prepared: PreparedPlaybookDefinitionCommand,
+  ): Promise<PlaybookDefinitionCommitResult> {
+    this.assertLocalReviewMode();
+    const result = await this.store.commitPlaybookDefinition(prepared);
+    this.viewMode = "local";
+    return result;
+  }
+
+  async commitPlaybookDefinitionSafely(
+    prepared: PreparedPlaybookDefinitionCommand,
+  ): Promise<PlaybookDefinitionCommitResult> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await this.commitPlaybookDefinition(prepared);
+      } catch (error) {
+        if (error instanceof JournalPlaybookDefinitionError) throw error;
+        lastError = error;
+      }
+    }
+    try {
+      const library = await this.store.loadPlaybookLibrary();
+      const current = library.find(({ id }) => id === prepared.playbookId);
+      if (current?.versionId !== prepared.versionId || current.revision !== prepared.revision) {
+        throw new PlaybookDefinitionCommitStatusUncertainError(lastError);
+      }
+      return {
+        outcome: "duplicate",
+        definition: current,
+        library,
+      };
+    } catch (error) {
+      if (error instanceof PlaybookDefinitionCommitStatusUncertainError) throw error;
+      throw new PlaybookDefinitionCommitStatusUncertainError(error);
+    }
+  }
+
   createReviewSubmissionId(): string {
     this.assertLocalReviewMode();
     return createTradeReviewSubmissionId();
@@ -269,11 +364,20 @@ export class JournalApplication {
   ): Promise<TradeReviewCommitResult> {
     this.assertLocalReviewMode();
     let lastError: unknown;
+    let hadUnknownCommitError = false;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         return await this.commitReviews(prepared);
       } catch (error) {
-        if (error instanceof JournalTradeReviewError) throw error;
+        if (error instanceof JournalTradeReviewError) {
+          if (!hadUnknownCommitError) throw error;
+          // A domain error does not say whether the adapter checked the exact
+          // submission receipt first. After an earlier unknown response, it
+          // cannot prove that the prior attempt did not commit. Preserve
+          // ambiguity and let the current-head fallback provide positive proof.
+        } else {
+          hadUnknownCommitError = true;
+        }
         lastError = error;
       }
     }
@@ -409,6 +513,7 @@ export class JournalApplication {
                 name: rule.text,
                 outcome: rule.outcome,
               })),
+              definition: current.playbookDefinition,
             },
         initialRisk: current?.initialRisk ?? null,
         plannedStop: current?.plannedStop ?? null,
